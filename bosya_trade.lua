@@ -7,51 +7,50 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 local VALUES_URL = "https://gist.githubusercontent.com/vasek8254-prog/68f216b0963f560bb7e362b45c789f92/raw/mm2_values.json"
 local BARS_IMAGE_URL = "https://i.ibb.co/8L031FN7/bars.jpg"
-local BARS_LOCAL_FILE = "bosya_bars_big.jpg"
+local BARS_LOCAL_FILE = "bosya_bars_clean.jpg"
 
-local existingGui = PlayerGui:FindFirstChild("BosyaMM2CleanUI")
+local existingGui = PlayerGui:FindFirstChild("BosyaMM2InvUI")
 if existingGui then
     existingGui:Destroy()
 end
 
 local THEME = {
-    BgMain = Color3.fromRGB(20, 22, 27),
-    BgCard = Color3.fromRGB(29, 32, 39),
-    BgHeader = Color3.fromRGB(25, 28, 34),
-    BgButton = Color3.fromRGB(38, 42, 51),
-    BgButtonActive = Color3.fromRGB(62, 72, 88),
-    Border = Color3.fromRGB(54, 60, 72),
-    TextMain = Color3.fromRGB(238, 241, 246),
-    TextMuted = Color3.fromRGB(158, 166, 178),
-    Accent = Color3.fromRGB(110, 145, 185),
-    Plus = Color3.fromRGB(115, 190, 135),
-    Minus = Color3.fromRGB(210, 110, 115),
-    Neutral = Color3.fromRGB(185, 190, 200)
+    BgMain = Color3.fromRGB(21, 23, 28),
+    BgPanel = Color3.fromRGB(30, 33, 40),
+    BgHeader = Color3.fromRGB(26, 29, 35),
+    BgBtn = Color3.fromRGB(40, 44, 54),
+    BgBtnActive = Color3.fromRGB(65, 76, 94),
+    Border = Color3.fromRGB(58, 64, 76),
+    Text = Color3.fromRGB(240, 243, 248),
+    Muted = Color3.fromRGB(165, 173, 186),
+    Accent = Color3.fromRGB(115, 150, 190),
+    Plus = Color3.fromRGB(120, 195, 140),
+    Minus = Color3.fromRGB(215, 115, 120)
 }
 
-local CURRENCY_RATES = {
-    VAL = 1,
-    R = 1.25,
-    G = 0.85,
-    B = 1.10
+local CURRENCIES = {
+    { id = "VAL", label = "VAL", mult = 1 },
+    { id = "SUP", label = "SUP", mult = 1 },
+    { id = "SHARK", label = "SHARK", mult = 1 }
 }
-
-local CURRENCY_ORDER = { "VAL", "R", "G", "B" }
 
 local state = {
-    device = nil, -- "PC" | "Phone" | "Tablet"
-    currencies = { VAL = true, R = false, G = false, B = false },
-    items = {},
-    barsReplies = {
-        "Барс смотрит за сделкой. Проверь спрос перед обменом.",
-        "Похоже на ровный трейд — смотри на динамику предмета.",
-        "Не спеши отдавать редкое за проседающий предмет.",
-        "Если дают оверпей в хороших предметах — можно брать.",
-        "Кликни по любой карточке, чтобы добавить в трейд и чекнуть тренд."
+    device = nil,
+    currency = "VAL",
+    itemsByName = {},
+    itemsList = {},
+    giveVal = 0,
+    takeVal = 0,
+    invBadges = {},
+    barsNotes = {
+        "Барс следит за инвентарём и общим вэлью.",
+        "Нажми на предмет — добавится в трейд и обновит итог.",
+        "Смотри на разницу в трейде, чтобы не уйти в минус.",
+        "Общее вэлью считается по всем найденным предметам."
     }
 }
 
-local function httpFetch(url)
+local function fetchText(url)
     local req = request or http_request or (syn and syn.request)
     if req then
         local ok, res = pcall(function()
@@ -70,10 +69,10 @@ local function httpFetch(url)
     return nil
 end
 
-local function getBarsImage()
+local function loadBarsImage()
     if isfile and readfile and writefile and getcustomasset then
         if not isfile(BARS_LOCAL_FILE) then
-            local raw = httpFetch(BARS_IMAGE_URL)
+            local raw = fetchText(BARS_IMAGE_URL)
             if raw then
                 pcall(function()
                     writefile(BARS_LOCAL_FILE, raw)
@@ -92,112 +91,180 @@ local function getBarsImage()
     return BARS_IMAGE_URL
 end
 
-local function normalizeItems(decoded)
+local function cleanKey(str)
+    return tostring(str or ""):lower():gsub("[^%w]", "")
+end
+
+local function getMultiplier()
+    for _, c in ipairs(CURRENCIES) do
+        if c.id == state.currency then
+            return c.mult
+        end
+    end
+    return 1
+end
+
+local function fmtNum(n)
+    local rounded = math.floor(n * 10 + 0.5) / 10
+    if math.abs(rounded - math.floor(rounded)) < 0.05 then
+        return tostring(math.floor(rounded))
+    end
+    return string.format("%.1f", rounded)
+end
+
+local function fmtVal(baseVal)
+    local converted = baseVal * getMultiplier()
+    return state.currency .. " " .. fmtNum(converted)
+end
+
+local function parseValuesData(decoded)
+    local mapByClean = {}
     local list = {}
-    local sourceTable = decoded
+
+    local src = decoded
     if type(decoded) == "table" and type(decoded.items) == "table" then
-        sourceTable = decoded.items
+        src = decoded.items
     end
 
-    if type(sourceTable) == "table" then
-        for k, v in pairs(sourceTable) do
+    if type(src) == "table" then
+        for k, v in pairs(src) do
+            local name, val, demand
             if type(v) == "table" then
-                local name = tostring(v.name or v.title or k)
-                local baseVal = tonumber(v.value or v.val or v.price) or 1
-                local demand = tostring(v.demand or v.trend or "Стабильно")
-                table.insert(list, {
-                    name = name,
-                    value = math.max(0.01, baseVal),
-                    demand = demand
-                })
+                name = tostring(v.name or v.title or k)
+                val = tonumber(v.value or v.val or v.price) or 0
+                demand = tostring(v.demand or v.trend or "Стабильно")
             elseif type(v) == "number" then
-                table.insert(list, {
-                    name = tostring(k),
-                    value = math.max(0.01, v),
-                    demand = "Стабильно"
-                })
+                name = tostring(k)
+                val = v
+                demand = "Стабильно"
+            end
+            if name and val > 0 then
+                local entry = { name = name, value = val, demand = demand }
+                table.insert(list, entry)
+                mapByClean[cleanKey(name)] = entry
             end
         end
     end
 
     if #list == 0 then
-        list = {
+        local fallback = {
             { name = "Harvester", value = 550, demand = "Растёт" },
             { name = "Icepiercer", value = 480, demand = "Стабильно" },
             { name = "Sakura Set", value = 410, demand = "Растёт" },
             { name = "Bat", value = 365, demand = "Стабильно" },
             { name = "Turkey", value = 290, demand = "Падает" },
             { name = "Ocean", value = 165, demand = "Стабильно" },
-            { name = "Luger", value = 65, demand = "Стабильно" },
-            { name = "Lightbringer", value = 45, demand = "Падает" }
+            { name = "Luger", value = 65, demand = "Стабильно" }
         }
+        for _, entry in ipairs(fallback) do
+            table.insert(list, entry)
+            mapByClean[cleanKey(entry.name)] = entry
+        end
     end
 
     table.sort(list, function(a, b)
         return a.value > b.value
     end)
-    return list
+
+    state.itemsList = list
+    state.itemsByName = mapByClean
 end
 
-local function loadValuesFromGist()
-    local raw = httpFetch(VALUES_URL .. "?t=" .. tostring(os.time()))
+local function loadPrices()
+    local raw = fetchText(VALUES_URL .. "?t=" .. tostring(os.time()))
     if raw then
         local ok, decoded = pcall(function()
             return HttpService:JSONDecode(raw)
         end)
         if ok and type(decoded) == "table" then
-            state.items = normalizeItems(decoded)
+            parseValuesData(decoded)
             return
         end
     end
-    state.items = normalizeItems(nil)
+    parseValuesData(nil)
 end
 
-local function formatNumber(n)
-    local absN = math.abs(n)
-    if math.abs(absN - math.floor(absN + 0.5)) < 0.01 then
-        return tostring(math.floor(n + (n >= 0 and 0.5 or -0.5)))
+local function matchItemByText(text)
+    local ck = cleanKey(text)
+    if ck == "" or #ck < 3 then return nil end
+    if state.itemsByName[ck] then
+        return state.itemsByName[ck]
     end
-    return string.format("%.1f", n)
-end
-
-local function buildActiveCurrencyList()
-    local active = {}
-    for _, code in ipairs(CURRENCY_ORDER) do
-        if state.currencies[code] then
-            table.insert(active, { code = code, rate = CURRENCY_RATES[code] or 1 })
+    for k, entry in pairs(state.itemsByName) do
+        if #k >= 4 and string.find(ck, k, 1, true) then
+            return entry
         end
     end
-    if #active == 0 then
-        table.insert(active, { code = "VAL", rate = 1 })
-    end
-    return active
+    return nil
 end
 
-local function formatWithActive(baseValue, activeList, signedPrefix)
-    local parts = {}
-    for i = 1, #activeList do
-        local entry = activeList[i]
-        local converted = baseValue * entry.rate
-        local numStr = formatNumber(converted)
-        if signedPrefix and converted > 0.01 and not numStr:find("^%-") then
-            numStr = signedPrefix .. numStr
+-- Вешаем ценники на видимые карточки в инвентаре MM2 и считаем общую стоимость инвентаря
+local function scanInventoryAndGetTotal()
+    local totalBase = 0
+    local foundCount = 0
+    state.invBadges = {}
+
+    for _, gui in ipairs(PlayerGui:GetChildren()) do
+        if gui ~= existingGui and gui:IsA("ScreenGui") and gui.Enabled then
+            for _, obj in ipairs(gui:GetDescendants()) do
+                if obj:IsA("GuiObject") and obj.Visible and obj.AbsoluteSize.X >= 45 and obj.AbsoluteSize.Y >= 45 then
+                    local matchedItem = nil
+                    for _, child in ipairs(obj:GetDescendants()) do
+                        if child:IsA("TextLabel") or child:IsA("TextButton") then
+                            local m = matchItemByText(child.Text)
+                            if m then
+                                matchedItem = m
+                                break
+                            end
+                        end
+                    end
+
+                    if matchedItem then
+                        totalBase = totalBase + matchedItem.value
+                        foundCount = foundCount + 1
+
+                        local tag = obj:FindFirstChild("BosyaInvPriceTag")
+                        if not tag then
+                            tag = Instance.new("TextLabel")
+                            tag.Name = "BosyaInvPriceTag"
+                            tag.Size = UDim2.new(1, -4, 0, 18)
+                            tag.Position = UDim2.new(0, 2, 1, -20)
+                            tag.BackgroundColor3 = THEME.BgMain
+                            tag.BackgroundTransparency = 0.12
+                            tag.BorderSizePixel = 0
+                            tag.Font = Enum.Font.GothamBold
+                            tag.TextSize = 12
+                            tag.TextColor3 = THEME.Text
+                            tag.ZIndex = obj.ZIndex + 5
+                            tag.Parent = obj
+                            Instance.new("UICorner", tag).CornerRadius = UDim.new(0, 4)
+                        end
+                        tag.Text = fmtVal(matchedItem.value)
+                        table.insert(state.invBadges, { label = tag, item = matchedItem })
+                    end
+                end
+            end
         end
-        parts[i] = entry.code .. " " .. numStr
     end
-    return table.concat(parts, "  |  ")
+
+    if foundCount == 0 then
+        for i = 1, math.min(5, #state.itemsList) do
+            totalBase = totalBase + state.itemsList[i].value
+        end
+    end
+
+    return totalBase, foundCount
 end
 
-local function makeDraggable(dragHandle, targetFrame)
+local function makeDraggable(handle, frame)
     local dragging = false
-    local dragInput, dragStart, startPos
+    local inputObj, startMouse, startFramePos
 
-    dragHandle.InputBegan:Connect(function(input)
+    handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
-            dragStart = input.Position
-            startPos = targetFrame.Position
-
+            startMouse = input.Position
+            startFramePos = frame.Position
             input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
                     dragging = false
@@ -206,502 +273,417 @@ local function makeDraggable(dragHandle, targetFrame)
         end
     end)
 
-    dragHandle.InputChanged:Connect(function(input)
+    handle.InputChanged:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-            dragInput = input
+            inputObj = input
         end
     end)
 
     UserInputService.InputChanged:Connect(function(input)
-        if dragging and input == dragInput then
-            local delta = input.Position - dragStart
-            targetFrame.Position = UDim2.new(
-                startPos.X.Scale,
-                startPos.X.Offset + delta.X,
-                startPos.Y.Scale,
-                startPos.Y.Offset + delta.Y
+        if dragging and input == inputObj then
+            local delta = input.Position - startMouse
+            frame.Position = UDim2.new(
+                startFramePos.X.Scale,
+                startFramePos.X.Offset + delta.X,
+                startFramePos.Y.Scale,
+                startFramePos.Y.Offset + delta.Y
             )
         end
     end)
 end
 
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "BosyaMM2CleanUI"
-screenGui.ResetOnSpawn = false
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.Parent = PlayerGui
+local guiRoot = Instance.new("ScreenGui")
+guiRoot.Name = "BosyaMM2InvUI"
+guiRoot.ResetOnSpawn = false
+guiRoot.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+guiRoot.Parent = PlayerGui
+existingGui = guiRoot
 
-local barsAssetId = getBarsImage()
+local barsImg = loadBarsImage()
 
-local deviceModal = Instance.new("Frame")
-deviceModal.Size = UDim2.new(0, 340, 0, 230)
-deviceModal.Position = UDim2.new(0.5, -170, 0.5, -115)
-deviceModal.BackgroundColor3 = THEME.BgMain
-deviceModal.BorderSizePixel = 0
-deviceModal.Parent = screenGui
-Instance.new("UICorner", deviceModal).CornerRadius = UDim.new(0, 10)
+-- Выбор устройства
+local pickBox = Instance.new("Frame")
+pickBox.Size = UDim2.new(0, 320, 0, 210)
+pickBox.Position = UDim2.new(0.5, -160, 0.5, -105)
+pickBox.BackgroundColor3 = THEME.BgMain
+pickBox.BorderSizePixel = 0
+pickBox.Parent = guiRoot
+Instance.new("UICorner", pickBox).CornerRadius = UDim.new(0, 10)
+Instance.new("UIStroke", pickBox).Color = THEME.Border
 
-local modalStroke = Instance.new("UIStroke", deviceModal)
-modalStroke.Color = THEME.Border
-modalStroke.Thickness = 1
+local pickTitle = Instance.new("TextLabel")
+pickTitle.Size = UDim2.new(1, -20, 0, 32)
+pickTitle.Position = UDim2.new(0, 10, 0, 12)
+pickTitle.BackgroundTransparency = 1
+pickTitle.Text = "MM2 Value • By Bosya"
+pickTitle.TextColor3 = THEME.Text
+pickTitle.Font = Enum.Font.GothamBold
+pickTitle.TextSize = 17
+pickTitle.TextXAlignment = Enum.TextXAlignment.Left
+pickTitle.Parent = pickBox
 
-local modalTitle = Instance.new("TextLabel")
-modalTitle.Size = UDim2.new(1, -24, 0, 36)
-modalTitle.Position = UDim2.new(0, 12, 0, 14)
-modalTitle.BackgroundTransparency = 1
-modalTitle.Text = "MM2 Value • By Bosya"
-modalTitle.TextColor3 = THEME.TextMain
-modalTitle.Font = Enum.Font.GothamBold
-modalTitle.TextSize = 18
-modalTitle.TextXAlignment = Enum.TextXAlignment.Left
-modalTitle.Parent = deviceModal
-
-local modalSub = Instance.new("TextLabel")
-modalSub.Size = UDim2.new(1, -24, 0, 24)
-modalSub.Position = UDim2.new(0, 12, 0, 48)
-modalSub.BackgroundTransparency = 1
-modalSub.Text = "Выбери устройство для масштабирования:"
-modalSub.TextColor3 = THEME.TextMuted
-modalSub.Font = Enum.Font.Gotham
-modalSub.TextSize = 13
-modalSub.TextXAlignment = Enum.TextXAlignment.Left
-modalSub.Parent = deviceModal
-
-local function createDeviceChoice(labelText, devKey, yPos)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -24, 0, 38)
-    btn.Position = UDim2.new(0, 12, 0, yPos)
-    btn.BackgroundColor3 = THEME.BgButton
-    btn.Text = labelText
-    btn.TextColor3 = THEME.TextMain
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 14
-    btn.Parent = deviceModal
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-
-    local bStroke = Instance.new("UIStroke", btn)
-    bStroke.Color = THEME.Border
-    bStroke.Thickness = 1
-
-    btn.MouseButton1Click:Connect(function()
-        state.device = devKey
-        deviceModal.Visible = false
-        loadValuesFromGist()
-        buildMainInterface()
+local function addDeviceBtn(txt, dev, y)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -24, 0, 36)
+    b.Position = UDim2.new(0, 12, 0, y)
+    b.BackgroundColor3 = THEME.BgBtn
+    b.Text = txt
+    b.TextColor3 = THEME.Text
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.Parent = pickBox
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    Instance.new("UIStroke", b).Color = THEME.Border
+    b.MouseButton1Click:Connect(function()
+        state.device = dev
+        pickBox.Visible = false
+        loadPrices()
+        openMainWindow()
     end)
 end
 
-createDeviceChoice("ПК (Solara / Desktop)", "PC", 82)
-createDeviceChoice("Телефон (Delta / Mobile)", "Phone", 128)
-createDeviceChoice("Планшет", "Tablet", 174)
+addDeviceBtn("ПК (Solara)", "PC", 56)
+addDeviceBtn("Телефон (Delta)", "Phone", 100)
+addDeviceBtn("Планшет", "Tablet", 144)
 
-function buildMainInterface()
+function openMainWindow()
     local isPhone = (state.device == "Phone")
-    local isTablet = (state.device == "Tablet")
+    local w = isPhone and 366 or 760
+    local h = isPhone and 485 or 460
+    local barsSz = isPhone and 92 or 136
 
-    local winWidth = isPhone and 368 or (isTablet and 660 or 800)
-    local winHeight = isPhone and 490 or (isTablet and 460 or 480)
-    local barsSize = isPhone and 96 or (isTablet and 126 or 144)
-    local cardCurrencySize = isPhone and 15 or 17
-    local tradeMainSize = isPhone and 16 or 20
-    local tradeDiffSize = isPhone and 17 or 21
+    local win = Instance.new("Frame")
+    win.Size = UDim2.new(0, w, 0, h)
+    win.Position = UDim2.new(0.5, -math.floor(w / 2), 0.5, -math.floor(h / 2))
+    win.BackgroundColor3 = THEME.BgMain
+    win.BorderSizePixel = 0
+    win.Parent = guiRoot
+    Instance.new("UICorner", win).CornerRadius = UDim.new(0, 10)
+    Instance.new("UIStroke", win).Color = THEME.Border
 
-    local mainWindow = Instance.new("Frame")
-    mainWindow.Name = "MainWindow"
-    mainWindow.Size = UDim2.new(0, winWidth, 0, winHeight)
-    mainWindow.Position = UDim2.new(0.5, -math.floor(winWidth / 2), 0.5, -math.floor(winHeight / 2))
-    mainWindow.BackgroundColor3 = THEME.BgMain
-    mainWindow.BorderSizePixel = 0
-    mainWindow.Parent = screenGui
-    Instance.new("UICorner", mainWindow).CornerRadius = UDim.new(0, 10)
+    local header = Instance.new("Frame")
+    header.Size = UDim2.new(1, 0, 0, 40)
+    header.BackgroundColor3 = THEME.BgHeader
+    header.BorderSizePixel = 0
+    header.Parent = win
+    Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
 
-    local winStroke = Instance.new("UIStroke", mainWindow)
-    winStroke.Color = THEME.Border
-    winStroke.Thickness = 1
-
-    local topBar = Instance.new("Frame")
-    topBar.Size = UDim2.new(1, 0, 0, 42)
-    topBar.BackgroundColor3 = THEME.BgHeader
-    topBar.BorderSizePixel = 0
-    topBar.Parent = mainWindow
-    Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 10)
-
-    local titleLbl = Instance.new("TextLabel")
-    titleLbl.Size = UDim2.new(0.55, -12, 1, 0)
-    titleLbl.Position = UDim2.new(0, 12, 0, 0)
-    titleLbl.BackgroundTransparency = 1
-    titleLbl.Text = "MM2 Value • By Bosya (" .. tostring(state.device) .. ")"
-    titleLbl.TextColor3 = THEME.TextMain
-    titleLbl.Font = Enum.Font.GothamBold
-    titleLbl.TextSize = isPhone and 13 or 15
-    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-    titleLbl.Parent = topBar
+    local hTitle = Instance.new("TextLabel")
+    hTitle.Size = UDim2.new(0.65, -10, 1, 0)
+    hTitle.Position = UDim2.new(0, 12, 0, 0)
+    hTitle.BackgroundTransparency = 1
+    hTitle.Text = "MM2 Value • By Bosya (" .. tostring(state.device) .. ")"
+    hTitle.TextColor3 = THEME.Text
+    hTitle.Font = Enum.Font.GothamBold
+    hTitle.TextSize = isPhone and 13 or 15
+    hTitle.TextXAlignment = Enum.TextXAlignment.Left
+    hTitle.Parent = header
 
     local closeBtn = Instance.new("TextButton")
     closeBtn.Size = UDim2.new(0, 28, 0, 28)
     closeBtn.Position = UDim2.new(1, -36, 0.5, -14)
-    closeBtn.BackgroundColor3 = THEME.BgButton
+    closeBtn.BackgroundColor3 = THEME.BgBtn
     closeBtn.Text = "X"
-    closeBtn.TextColor3 = THEME.TextMain
+    closeBtn.TextColor3 = THEME.Text
     closeBtn.Font = Enum.Font.GothamBold
     closeBtn.TextSize = 13
-    closeBtn.Parent = topBar
+    closeBtn.Parent = header
     Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
-
     closeBtn.MouseButton1Click:Connect(function()
-        screenGui:Destroy()
+        guiRoot:Destroy()
     end)
 
-    makeDraggable(topBar, mainWindow)
+    makeDraggable(header, win)
 
-    local currencyBar = Instance.new("Frame")
-    currencyBar.Size = UDim2.new(1, -20, 0, 36)
-    currencyBar.Position = UDim2.new(0, 10, 0, 48)
-    currencyBar.BackgroundColor3 = THEME.BgCard
-    currencyBar.BorderSizePixel = 0
-    currencyBar.Parent = mainWindow
-    Instance.new("UICorner", currencyBar).CornerRadius = UDim.new(0, 8)
+    -- Верхняя панель: валюта + кнопка скана инвентаря + общее вэлью
+    local topPanel = Instance.new("Frame")
+    topPanel.Size = UDim2.new(1, -20, 0, 42)
+    topPanel.Position = UDim2.new(0, 10, 0, 46)
+    topPanel.BackgroundColor3 = THEME.BgPanel
+    topPanel.BorderSizePixel = 0
+    topPanel.Parent = win
+    Instance.new("UICorner", topPanel).CornerRadius = UDim.new(0, 8)
+    Instance.new("UIStroke", topPanel).Color = THEME.Border
 
-    local currStroke = Instance.new("UIStroke", currencyBar)
-    currStroke.Color = THEME.Border
-    currStroke.Thickness = 1
+    local totalLbl = Instance.new("TextLabel")
+    totalLbl.Size = UDim2.new(0.45, -10, 1, 0)
+    totalLbl.Position = UDim2.new(0, 10, 0, 0)
+    totalLbl.BackgroundTransparency = 1
+    totalLbl.Text = "Общее: VAL 0"
+    totalLbl.TextColor3 = THEME.Text
+    totalLbl.Font = Enum.Font.GothamBold
+    totalLbl.TextSize = isPhone and 13 or 16
+    totalLbl.TextXAlignment = Enum.TextXAlignment.Left
+    totalLbl.Parent = topPanel
 
-    local currLabel = Instance.new("TextLabel")
-    currLabel.Size = UDim2.new(0, 72, 1, 0)
-    currLabel.Position = UDim2.new(0, 10, 0, 0)
-    currLabel.BackgroundTransparency = 1
-    currLabel.Text = "Валюты:"
-    currLabel.TextColor3 = THEME.TextMuted
-    currLabel.Font = Enum.Font.GothamBold
-    currLabel.TextSize = 13
-    currLabel.TextXAlignment = Enum.TextXAlignment.Left
-    currLabel.Parent = currencyBar
+    local scanBtn = Instance.new("TextButton")
+    scanBtn.Size = UDim2.new(0, isPhone and 96 or 126, 0, 28)
+    scanBtn.Position = UDim2.new(1, isPhone and -104 or -136, 0.5, -14)
+    scanBtn.BackgroundColor3 = THEME.BgBtn
+    scanBtn.Text = "Скан инвентаря"
+    scanBtn.TextColor3 = THEME.Text
+    scanBtn.Font = Enum.Font.GothamBold
+    scanBtn.TextSize = 12
+    scanBtn.Parent = topPanel
+    Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 6)
+    Instance.new("UIStroke", scanBtn).Color = THEME.Border
 
-    local activeCurrencies = buildActiveCurrencyList()
-    local sumA = 0
-    local sumB = 0
+    local currButtons = {}
+    local listValueLabels = {}
 
-    local lblA, lblB, diffLbl
-    local cardLabels = {}
-    local cardItems = {}
+    local function refreshTotalsAndLabels()
+        local invBase, countFound = scanInventoryAndGetTotal()
+        local allBase = invBase + state.giveVal + state.takeVal
+        totalLbl.Text = "Общее: " .. fmtVal(allBase) .. (countFound > 0 and (" (" .. countFound .. ")") or "")
 
-    local function applyTradeLabels()
-        if not lblA then return end
-        lblA.Text = "Даёшь: " .. formatWithActive(sumA, activeCurrencies, nil)
-        lblB.Text = "Получаешь: " .. formatWithActive(sumB, activeCurrencies, nil)
-        local diff = sumB - sumA
-        if diff > 0.01 then
-            diffLbl.Text = "Плюс: " .. formatWithActive(diff, activeCurrencies, "+")
-            diffLbl.TextColor3 = THEME.Plus
-        elseif diff < -0.01 then
-            diffLbl.Text = "Минус: " .. formatWithActive(diff, activeCurrencies, nil)
-            diffLbl.TextColor3 = THEME.Minus
-        else
-            diffLbl.Text = "Ровно: 0"
-            diffLbl.TextColor3 = THEME.Neutral
+        for _, entry in ipairs(state.invBadges) do
+            if entry.label and entry.label.Parent then
+                entry.label.Text = fmtVal(entry.item.value)
+            end
+        end
+
+        for _, row in ipairs(listValueLabels) do
+            row.lbl.Text = fmtVal(row.item.value)
         end
     end
 
-    -- Обновляем карточки без лагов: пакетом по шагам через task.spawn
-    local updateToken = 0
-    local function applyCardCurrenciesFast()
-        updateToken = updateToken + 1
-        local myToken = updateToken
-        local currentActive = activeCurrencies
-        task.spawn(function()
-            local batchSize = 24
-            for i = 1, #cardLabels do
-                if myToken ~= updateToken then return end
-                cardLabels[i].Text = formatWithActive(cardItems[i].value, currentActive, nil)
-                if i % batchSize == 0 then
-                    task.wait()
-                end
-            end
-        end)
-    end
-
-    local currencyButtons = {}
-    local currencyStrokes = {}
-
-    local function refreshCurrencyButtons()
-        for _, code in ipairs(CURRENCY_ORDER) do
-            local active = state.currencies[code]
-            local b = currencyButtons[code]
-            local s = currencyStrokes[code]
-            if b and s then
-                b.BackgroundColor3 = active and THEME.BgButtonActive or THEME.BgButton
-                b.TextColor3 = active and THEME.TextMain or THEME.TextMuted
-                s.Color = active and THEME.Accent or THEME.Border
-            end
-        end
-    end
-
-    for idx, code in ipairs(CURRENCY_ORDER) do
+    for idx, c in ipairs(CURRENCIES) do
         local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, isPhone and 56 or 68, 0, 26)
-        btn.Position = UDim2.new(0, 76 + (idx - 1) * (isPhone and 63 or 76), 0.5, -13)
+        btn.Size = UDim2.new(0, isPhone and 44 or 54, 0, 26)
+        btn.Position = UDim2.new(0, (isPhone and 136 or 230) + (idx - 1) * (isPhone and 48 or 60), 0.5, -13)
         btn.Font = Enum.Font.GothamBold
-        btn.TextSize = 12
-        btn.Text = code
-        btn.Parent = currencyBar
+        btn.TextSize = 11
+        btn.Text = c.label
+        btn.Parent = topPanel
         Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+        local st = Instance.new("UIStroke", btn)
+        st.Thickness = 1
 
-        local s = Instance.new("UIStroke", btn)
-        s.Thickness = 1
-
-        currencyButtons[code] = btn
-        currencyStrokes[code] = s
+        local function syncCurrBtn()
+            local active = (state.currency == c.id)
+            btn.BackgroundColor3 = active and THEME.BgBtnActive or THEME.BgBtn
+            btn.TextColor3 = active and THEME.Text or THEME.Muted
+            st.Color = active and THEME.Accent or THEME.Border
+        end
+        syncCurrBtn()
+        table.insert(currButtons, syncCurrBtn)
 
         btn.MouseButton1Click:Connect(function()
-            state.currencies[code] = not state.currencies[code]
-            local anyActive = false
-            for _, c in ipairs(CURRENCY_ORDER) do
-                if state.currencies[c] then
-                    anyActive = true
-                    break
-                end
+            if state.currency == c.id then return end
+            state.currency = c.id
+            for _, fn in ipairs(currButtons) do
+                fn()
             end
-            if not anyActive then
-                state.currencies["VAL"] = true
-            end
-            activeCurrencies = buildActiveCurrencyList()
-            refreshCurrencyButtons()
-            applyTradeLabels()
-            applyCardCurrenciesFast()
+            refreshTotalsAndLabels()
         end)
     end
 
-    refreshCurrencyButtons()
+    scanBtn.MouseButton1Click:Connect(function()
+        refreshTotalsAndLabels()
+    end)
 
-    local contentArea = Instance.new("Frame")
-    contentArea.Size = UDim2.new(1, -20, 1, -94)
-    contentArea.Position = UDim2.new(0, 10, 0, 90)
-    contentArea.BackgroundTransparency = 1
-    contentArea.Parent = mainWindow
+    -- Основная область: каталог предметов слева, барс + трейд справа
+    local body = Instance.new("Frame")
+    body.Size = UDim2.new(1, -20, 1, -98)
+    body.Position = UDim2.new(0, 10, 0, 94)
+    body.BackgroundTransparency = 1
+    body.Parent = win
 
-    local leftWidth = isPhone and 176 or math.floor(winWidth * 0.48)
-    local rightWidth = winWidth - 20 - leftWidth - 10
+    local leftW = isPhone and 174 or 380
+    local rightW = w - 20 - leftW - 10
 
-    local listScroll = Instance.new("ScrollingFrame")
-    listScroll.Size = UDim2.new(0, leftWidth, 1, 0)
-    listScroll.Position = UDim2.new(0, 0, 0, 0)
-    listScroll.BackgroundColor3 = THEME.BgCard
-    listScroll.BorderSizePixel = 0
-    listScroll.ScrollBarThickness = 5
-    listScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-    listScroll.Parent = contentArea
-    Instance.new("UICorner", listScroll).CornerRadius = UDim.new(0, 8)
+    local catalog = Instance.new("ScrollingFrame")
+    catalog.Size = UDim2.new(0, leftW, 1, 0)
+    catalog.BackgroundColor3 = THEME.BgPanel
+    catalog.BorderSizePixel = 0
+    catalog.ScrollBarThickness = 5
+    catalog.CanvasSize = UDim2.new(0, 0, 0, 0)
+    catalog.Parent = body
+    Instance.new("UICorner", catalog).CornerRadius = UDim.new(0, 8)
+    Instance.new("UIStroke", catalog).Color = THEME.Border
 
-    local listStroke = Instance.new("UIStroke", listScroll)
-    listStroke.Color = THEME.Border
-    listStroke.Thickness = 1
+    local catLayout = Instance.new("UIListLayout", catalog)
+    catLayout.Padding = UDim.new(0, 6)
+    catLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
-    local listLayout = Instance.new("UIListLayout", listScroll)
-    listLayout.Padding = UDim.new(0, 6)
-    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    local catPad = Instance.new("UIPadding", catalog)
+    catPad.PaddingTop = UDim.new(0, 8)
+    catPad.PaddingBottom = UDim.new(0, 8)
+    catPad.PaddingLeft = UDim.new(0, 8)
+    catPad.PaddingRight = UDim.new(0, 8)
 
-    local listPad = Instance.new("UIPadding", listScroll)
-    listPad.PaddingTop = UDim.new(0, 8)
-    listPad.PaddingBottom = UDim.new(0, 8)
-    listPad.PaddingLeft = UDim.new(0, 8)
-    listPad.PaddingRight = UDim.new(0, 8)
+    local rightCol = Instance.new("Frame")
+    rightCol.Size = UDim2.new(0, rightW, 1, 0)
+    rightCol.Position = UDim2.new(0, leftW + 10, 0, 0)
+    rightCol.BackgroundColor3 = THEME.BgPanel
+    rightCol.BorderSizePixel = 0
+    rightCol.Parent = body
+    Instance.new("UICorner", rightCol).CornerRadius = UDim.new(0, 8)
+    Instance.new("UIStroke", rightCol).Color = THEME.Border
 
-    local rightPanel = Instance.new("Frame")
-    rightPanel.Size = UDim2.new(0, rightWidth, 1, 0)
-    rightPanel.Position = UDim2.new(0, leftWidth + 10, 0, 0)
-    rightPanel.BackgroundColor3 = THEME.BgCard
-    rightPanel.BorderSizePixel = 0
-    rightPanel.Parent = contentArea
-    Instance.new("UICorner", rightPanel).CornerRadius = UDim.new(0, 8)
-
-    local rightStroke = Instance.new("UIStroke", rightPanel)
-    rightStroke.Color = THEME.Border
-    rightStroke.Thickness = 1
-
-    local barsCard = Instance.new("Frame")
-    barsCard.Size = UDim2.new(1, -16, 0, barsSize + 14)
-    barsCard.Position = UDim2.new(0, 8, 0, 8)
-    barsCard.BackgroundColor3 = THEME.BgMain
-    barsCard.BorderSizePixel = 0
-    barsCard.Parent = rightPanel
-    Instance.new("UICorner", barsCard).CornerRadius = UDim.new(0, 8)
-
-    local barsStroke = Instance.new("UIStroke", barsCard)
-    barsStroke.Color = THEME.Border
-    barsStroke.Thickness = 1
+    -- Крупный барс
+    local barsBox = Instance.new("Frame")
+    barsBox.Size = UDim2.new(1, -16, 0, barsSz + 14)
+    barsBox.Position = UDim2.new(0, 8, 0, 8)
+    barsBox.BackgroundColor3 = THEME.BgMain
+    barsBox.BorderSizePixel = 0
+    barsBox.Parent = rightCol
+    Instance.new("UICorner", barsBox).CornerRadius = UDim.new(0, 8)
+    Instance.new("UIStroke", barsBox).Color = THEME.Border
 
     local barsBtn = Instance.new("ImageButton")
-    barsBtn.Size = UDim2.new(0, barsSize, 0, barsSize)
-    barsBtn.Position = UDim2.new(0, 7, 0.5, -math.floor(barsSize / 2))
-    barsBtn.BackgroundColor3 = THEME.BgButton
-    barsBtn.Image = barsAssetId
+    barsBtn.Size = UDim2.new(0, barsSz, 0, barsSz)
+    barsBtn.Position = UDim2.new(0, 7, 0.5, -math.floor(barsSz / 2))
+    barsBtn.BackgroundColor3 = THEME.BgBtn
+    barsBtn.Image = barsImg
     barsBtn.ScaleType = Enum.ScaleType.Crop
-    barsBtn.Parent = barsCard
+    barsBtn.Parent = barsBox
     Instance.new("UICorner", barsBtn).CornerRadius = UDim.new(0, 8)
 
-    local barsTag = Instance.new("TextLabel")
-    barsTag.Size = UDim2.new(1, -(barsSize + 22), 0, 20)
-    barsTag.Position = UDim2.new(0, barsSize + 14, 0, 8)
-    barsTag.BackgroundTransparency = 1
-    barsTag.Text = "БАРС • НАЖМИ"
-    barsTag.TextColor3 = THEME.Accent
-    barsTag.Font = Enum.Font.GothamBold
-    barsTag.TextSize = isPhone and 12 or 14
-    barsTag.TextXAlignment = Enum.TextXAlignment.Left
-    barsTag.Parent = barsCard
+    local barsText = Instance.new("TextLabel")
+    barsText.Size = UDim2.new(1, -(barsSz + 20), 1, -14)
+    barsText.Position = UDim2.new(0, barsSz + 14, 0, 7)
+    barsText.BackgroundTransparency = 1
+    barsText.Text = state.barsNotes[1]
+    barsText.TextColor3 = THEME.Text
+    barsText.Font = Enum.Font.Gotham
+    barsText.TextSize = isPhone and 11 or 13
+    barsText.TextWrapped = true
+    barsText.TextXAlignment = Enum.TextXAlignment.Left
+    barsText.TextYAlignment = Enum.TextYAlignment.Top
+    barsText.Parent = barsBox
 
-    local barsSpeech = Instance.new("TextLabel")
-    barsSpeech.Size = UDim2.new(1, -(barsSize + 22), 1, -34)
-    barsSpeech.Position = UDim2.new(0, barsSize + 14, 0, 30)
-    barsSpeech.BackgroundTransparency = 1
-    barsSpeech.Text = state.barsReplies[1]
-    barsSpeech.TextColor3 = THEME.TextMain
-    barsSpeech.Font = Enum.Font.Gotham
-    barsSpeech.TextSize = isPhone and 11 or 13
-    barsSpeech.TextWrapped = true
-    barsSpeech.TextXAlignment = Enum.TextXAlignment.Left
-    barsSpeech.TextYAlignment = Enum.TextYAlignment.Top
-    barsSpeech.Parent = barsCard
-
-    local replyIndex = 1
+    local noteIdx = 1
     barsBtn.MouseButton1Click:Connect(function()
-        replyIndex = (replyIndex % #state.barsReplies) + 1
-        barsSpeech.Text = state.barsReplies[replyIndex]
+        noteIdx = (noteIdx % #state.barsNotes) + 1
+        barsText.Text = state.barsNotes[noteIdx]
     end)
 
-    -- Увеличенный блок трейда под барсом
-    local tradeFrame = Instance.new("Frame")
-    tradeFrame.Size = UDim2.new(1, -16, 1, -(barsSize + 30))
-    tradeFrame.Position = UDim2.new(0, 8, 0, barsSize + 22)
-    tradeFrame.BackgroundColor3 = THEME.BgMain
-    tradeFrame.BorderSizePixel = 0
-    tradeFrame.Parent = rightPanel
-    Instance.new("UICorner", tradeFrame).CornerRadius = UDim.new(0, 8)
+    -- Блок трейда
+    local tradeBox = Instance.new("Frame")
+    tradeBox.Size = UDim2.new(1, -16, 1, -(barsSz + 30))
+    tradeBox.Position = UDim2.new(0, 8, 0, barsSz + 22)
+    tradeBox.BackgroundColor3 = THEME.BgMain
+    tradeBox.BorderSizePixel = 0
+    tradeBox.Parent = rightCol
+    Instance.new("UICorner", tradeBox).CornerRadius = UDim.new(0, 8)
+    Instance.new("UIStroke", tradeBox).Color = THEME.Border
 
-    local tradeStroke = Instance.new("UIStroke", tradeFrame)
-    tradeStroke.Color = THEME.Border
-    tradeStroke.Thickness = 1
+    local giveLbl = Instance.new("TextLabel")
+    giveLbl.Size = UDim2.new(1, -16, 0, 30)
+    giveLbl.Position = UDim2.new(0, 10, 0, 10)
+    giveLbl.BackgroundTransparency = 1
+    giveLbl.TextColor3 = THEME.Text
+    giveLbl.Font = Enum.Font.GothamBold
+    giveLbl.TextSize = isPhone and 15 or 18
+    giveLbl.TextXAlignment = Enum.TextXAlignment.Left
+    giveLbl.Parent = tradeBox
 
-    local tradeTitle = Instance.new("TextLabel")
-    tradeTitle.Size = UDim2.new(1, -16, 0, 24)
-    tradeTitle.Position = UDim2.new(0, 10, 0, 8)
-    tradeTitle.BackgroundTransparency = 1
-    tradeTitle.Text = "ТРЕЙД"
-    tradeTitle.TextColor3 = THEME.Accent
-    tradeTitle.Font = Enum.Font.GothamBold
-    tradeTitle.TextSize = isPhone and 13 or 15
-    tradeTitle.TextXAlignment = Enum.TextXAlignment.Left
-    tradeTitle.Parent = tradeFrame
+    local takeLbl = Instance.new("TextLabel")
+    takeLbl.Size = UDim2.new(1, -16, 0, 30)
+    takeLbl.Position = UDim2.new(0, 10, 0, 44)
+    takeLbl.BackgroundTransparency = 1
+    takeLbl.TextColor3 = THEME.Text
+    takeLbl.Font = Enum.Font.GothamBold
+    takeLbl.TextSize = isPhone and 15 or 18
+    takeLbl.TextXAlignment = Enum.TextXAlignment.Left
+    takeLbl.Parent = tradeBox
 
-    lblA = Instance.new("TextLabel")
-    lblA.Size = UDim2.new(1, -16, 0, isPhone and 28 or 34)
-    lblA.Position = UDim2.new(0, 10, 0, 36)
-    lblA.BackgroundTransparency = 1
-    lblA.Text = "Даёшь: VAL 0"
-    lblA.TextColor3 = THEME.TextMain
-    lblA.Font = Enum.Font.GothamBold
-    lblA.TextSize = tradeMainSize
-    lblA.TextWrapped = true
-    lblA.TextXAlignment = Enum.TextXAlignment.Left
-    lblA.Parent = tradeFrame
-
-    lblB = Instance.new("TextLabel")
-    lblB.Size = UDim2.new(1, -16, 0, isPhone and 28 or 34)
-    lblB.Position = UDim2.new(0, 10, 0, isPhone and 68 or 74)
-    lblB.BackgroundTransparency = 1
-    lblB.Text = "Получаешь: VAL 0"
-    lblB.TextColor3 = THEME.TextMain
-    lblB.Font = Enum.Font.GothamBold
-    lblB.TextSize = tradeMainSize
-    lblB.TextWrapped = true
-    lblB.TextXAlignment = Enum.TextXAlignment.Left
-    lblB.Parent = tradeFrame
-
-    diffLbl = Instance.new("TextLabel")
-    diffLbl.Size = UDim2.new(1, -16, 0, isPhone and 30 or 36)
-    diffLbl.Position = UDim2.new(0, 10, 0, isPhone and 102 or 114)
+    local diffLbl = Instance.new("TextLabel")
+    diffLbl.Size = UDim2.new(1, -16, 0, 32)
+    diffLbl.Position = UDim2.new(0, 10, 0, 78)
     diffLbl.BackgroundTransparency = 1
-    diffLbl.Text = "Ровно: 0"
-    diffLbl.TextColor3 = THEME.Neutral
     diffLbl.Font = Enum.Font.GothamBold
-    diffLbl.TextSize = tradeDiffSize
-    diffLbl.TextWrapped = true
+    diffLbl.TextSize = isPhone and 16 or 19
     diffLbl.TextXAlignment = Enum.TextXAlignment.Left
-    diffLbl.Parent = tradeFrame
+    diffLbl.Parent = tradeBox
 
-    local clearBtn = Instance.new("TextButton")
-    clearBtn.Size = UDim2.new(1, -20, 0, 32)
-    clearBtn.Position = UDim2.new(0, 10, 1, -40)
-    clearBtn.BackgroundColor3 = THEME.BgButton
-    clearBtn.Text = "Очистить трейд"
-    clearBtn.TextColor3 = THEME.TextMain
-    clearBtn.Font = Enum.Font.GothamBold
-    clearBtn.TextSize = 13
-    clearBtn.Parent = tradeFrame
-    Instance.new("UICorner", clearBtn).CornerRadius = UDim.new(0, 6)
+    local function refreshTradeBox()
+        giveLbl.Text = "Даёшь: " .. fmtVal(state.giveVal)
+        takeLbl.Text = "Получаешь: " .. fmtVal(state.takeVal)
+        local d = state.takeVal - state.giveVal
+        if d > 0.01 then
+            diffLbl.Text = "Итог: +" .. fmtVal(d)
+            diffLbl.TextColor3 = THEME.Plus
+        elseif d < -0.01 then
+            diffLbl.Text = "Итог: -" .. fmtVal(math.abs(d))
+            diffLbl.TextColor3 = THEME.Minus
+        else
+            diffLbl.Text = "Итог: Ровно"
+            diffLbl.TextColor3 = THEME.Muted
+        end
+    end
 
-    clearBtn.MouseButton1Click:Connect(function()
-        sumA = 0
-        sumB = 0
-        applyTradeLabels()
-        barsSpeech.Text = "Трейд очищен. Выбирай предметы заново."
+    local resetBtn = Instance.new("TextButton")
+    resetBtn.Size = UDim2.new(1, -20, 0, 32)
+    resetBtn.Position = UDim2.new(0, 10, 1, -40)
+    resetBtn.BackgroundColor3 = THEME.BgBtn
+    resetBtn.Text = "Сбросить трейд"
+    resetBtn.TextColor3 = THEME.Text
+    resetBtn.Font = Enum.Font.GothamBold
+    resetBtn.TextSize = 13
+    resetBtn.Parent = tradeBox
+    Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 6)
+    resetBtn.MouseButton1Click:Connect(function()
+        state.giveVal = 0
+        state.takeVal = 0
+        refreshTradeBox()
+        refreshTotalsAndLabels()
     end)
 
-    for i, item in ipairs(state.items) do
+    for i, item in ipairs(state.itemsList) do
         local card = Instance.new("Frame")
-        card.Size = UDim2.new(1, 0, 0, isPhone and 66 or 60)
+        card.Size = UDim2.new(1, 0, 0, 56)
         card.LayoutOrder = i
         card.BackgroundColor3 = THEME.BgMain
         card.BorderSizePixel = 0
-        card.Parent = listScroll
+        card.Parent = catalog
         Instance.new("UICorner", card).CornerRadius = UDim.new(0, 6)
-
-        local cStroke = Instance.new("UIStroke", card)
-        cStroke.Color = THEME.Border
-        cStroke.Thickness = 1
+        Instance.new("UIStroke", card).Color = THEME.Border
 
         local nameLbl = Instance.new("TextLabel")
         nameLbl.Size = UDim2.new(1, -12, 0, 20)
-        nameLbl.Position = UDim2.new(0, 8, 0, 5)
+        nameLbl.Position = UDim2.new(0, 8, 0, 4)
         nameLbl.BackgroundTransparency = 1
-        nameLbl.Text = item.name .. "  [" .. item.demand .. "]"
-        nameLbl.TextColor3 = THEME.TextMain
+        nameLbl.Text = item.name .. " • " .. item.demand
+        nameLbl.TextColor3 = THEME.Muted
         nameLbl.Font = Enum.Font.GothamBold
-        nameLbl.TextSize = isPhone and 12 or 14
+        nameLbl.TextSize = 12
         nameLbl.TextXAlignment = Enum.TextXAlignment.Left
         nameLbl.Parent = card
 
-        local valLbl = Instance.new("TextLabel")
-        valLbl.Size = UDim2.new(1, -12, 0, 26)
-        valLbl.Position = UDim2.new(0, 8, 0, 27)
-        valLbl.BackgroundTransparency = 1
-        valLbl.Text = formatWithActive(item.value, activeCurrencies, nil)
-        valLbl.TextColor3 = THEME.TextMain
-        valLbl.Font = Enum.Font.GothamBold
-        valLbl.TextSize = cardCurrencySize
-        valLbl.TextXAlignment = Enum.TextXAlignment.Left
-        valLbl.Parent = card
+        local priceLbl = Instance.new("TextLabel")
+        priceLbl.Size = UDim2.new(1, -12, 0, 24)
+        priceLbl.Position = UDim2.new(0, 8, 0, 26)
+        priceLbl.BackgroundTransparency = 1
+        priceLbl.Text = fmtVal(item.value)
+        priceLbl.TextColor3 = THEME.Text
+        priceLbl.Font = Enum.Font.GothamBold
+        priceLbl.TextSize = 15
+        priceLbl.TextXAlignment = Enum.TextXAlignment.Left
+        priceLbl.Parent = card
 
-        cardLabels[i] = valLbl
-        cardItems[i] = item
+        table.insert(listValueLabels, { lbl = priceLbl, item = item })
 
-        local clickBtn = Instance.new("TextButton")
-        clickBtn.Size = UDim2.new(1, 0, 1, 0)
-        clickBtn.BackgroundTransparency = 1
-        clickBtn.Text = ""
-        clickBtn.Parent = card
+        local clickZone = Instance.new("TextButton")
+        clickZone.Size = UDim2.new(1, 0, 1, 0)
+        clickZone.BackgroundTransparency = 1
+        clickZone.Text = ""
+        clickZone.Parent = card
 
-        clickBtn.MouseButton1Click:Connect(function()
-            sumB = sumB + item.value
-            applyTradeLabels()
-            barsSpeech.Text = item.name .. " • Тренд: " .. item.demand
+        clickZone.MouseButton1Click:Connect(function()
+            state.takeVal = state.takeVal + item.value
+            barsText.Text = item.name .. ": " .. fmtVal(item.value) .. " (" .. item.demand .. ")"
+            refreshTradeBox()
+            refreshTotalsAndLabels()
         end)
     end
 
-    applyTradeLabels()
+    refreshTradeBox()
+    refreshTotalsAndLabels()
 
-    listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-        listScroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 16)
+    catLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        catalog.CanvasSize = UDim2.new(0, 0, 0, catLayout.AbsoluteContentSize.Y + 16)
     end)
-    listScroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 16)
+    catalog.CanvasSize = UDim2.new(0, 0, 0, catLayout.AbsoluteContentSize.Y + 16)
 end
