@@ -129,11 +129,14 @@ local function detectCardRarity(card)
     if bar and bar:IsA("GuiObject") then
         local c = bar.BackgroundColor3
         local r, g, b = c.R, c.G, c.B
+        -- Сначала проверяем фиолетовый (Ancient) и розовый (Godly), чтобы они не путались с синим (Rare)
+        if b > 0.5 and r > 0.25 and g < 0.35 then
+            if r > 0.6 then return "godly" end
+            return "ancient"
+        end
         if g > r + 0.15 and g > b + 0.15 then return "uncommon" end
-        if b > r + 0.15 and b > g then return "rare" end
+        if b > 0.5 and r < 0.25 then return "rare" end
         if r > 0.65 and g < 0.25 and b < 0.25 then return "legendary" end
-        if r > 0.55 and b > 0.55 and g < 0.35 then return "godly" end
-        if b > 0.45 and r > 0.3 and g < 0.3 then return "ancient" end
         if r > 0.65 and g > 0.55 and b < 0.25 then return "vintage" end
         if math.abs(r - g) < 0.08 and math.abs(g - b) < 0.08 then return "common" end
     end
@@ -287,6 +290,15 @@ local function pickBestCandidate(ck, rarityHint)
     local list = state.itemsByKey[ck]
     if not list or #list == 0 then return nil end
 
+    -- Если с этим именем только 1 предмет (например, Harvester), отдаём его сразу
+    if #list == 1 then
+        if (rarityHint == "common" or rarityHint == "uncommon") and list[1].value > 50 and list[1].rarity ~= rarityHint then
+            return nil
+        end
+        return list[1]
+    end
+
+    -- Если в базе несколько предметов с одним именем (например, Sunset Uncommon и Sunset Godly)
     if rarityHint == "common" or rarityHint == "uncommon" or rarityHint == "rare" then
         local bestLow = nil
         for _, e in ipairs(list) do
@@ -582,7 +594,6 @@ startOverlay = function()
     local tradeFontSize = isPhone and 17 or (isTablet and 19 or 21)
     local barsSize = isPhone and 80 or (isTablet and 100 or 112)
 
-    -- 1. Верхняя панель
     local topHolder = Instance.new("Frame")
     topHolder.Name = "TopHolder"
     topHolder.Size = UDim2.new(0, isPhone and 330 or 430, 0, isPhone and 36 or 40)
@@ -667,7 +678,7 @@ startOverlay = function()
         end
     end)
 
-    -- 2. ОТДЕЛЬНАЯ ПОЛОСКА ТРЕЙДА (появляется прямо над окном трейда)
+    -- ОТДЕЛЬНАЯ ПОЛОСКА ТРЕЙДА
     local stripW = isPhone and 320 or 440
     local stripH = isPhone and 62 or 70
 
@@ -747,9 +758,9 @@ startOverlay = function()
     stripCenterLine.Parent = stripBarBg
 
     local scaleLbls = {
-        { text = "ЛУЗ", align = Enum.TextXAlignment.Left, x = 10 },
-        { text = "РОВНО", align = Enum.TextXAlignment.Center, x = 0 },
-        { text = "ВИН", align = Enum.TextXAlignment.Right, x = -10 }
+        { text = "ЛУЗ", align = Enum.TextXAlignment.Left },
+        { text = "РОВНО", align = Enum.TextXAlignment.Center },
+        { text = "ВИН", align = Enum.TextXAlignment.Right }
     }
     for _, sc in ipairs(scaleLbls) do
         local l = Instance.new("TextLabel")
@@ -764,7 +775,7 @@ startOverlay = function()
         l.Parent = tradeStrip
     end
 
-    -- 3. Барс + его чистое окно реплик (без полоски внутри)
+    -- Барс + облачко реплик
     local defaultBarsPos = UDim2.new(1, -(barsSize + 18), 1, -(barsSize + 18))
     state.savedBarsPos = defaultBarsPos
 
@@ -1050,13 +1061,11 @@ startOverlay = function()
             local tPos = tradeFrame.AbsolutePosition
             local tSize = tradeFrame.AbsoluteSize
 
-            -- Отдельная полоска прямо над окном трейда по центру
             local stripX = math.max(10, tPos.X + (tSize.X / 2) - (stripW / 2))
             local stripY = math.max(58, tPos.Y - stripH - 10)
             tradeStrip.Position = UDim2.new(0, stripX, 0, stripY)
             tradeStrip.Visible = true
 
-            -- Барс аккуратно слева от полоски
             local barsX = math.max(8, stripX - barsSize - 10)
             local barsY = math.max(58, stripY + stripH - barsSize)
             barsHolder.Position = UDim2.new(0, barsX, 0, barsY)
