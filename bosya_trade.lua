@@ -1,6 +1,7 @@
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
 local Players = game:GetService("Players")
 
 local LocalPlayer = Players.LocalPlayer
@@ -9,6 +10,7 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 local VALUES_URL = "https://gist.githubusercontent.com/vasek8254-prog/68f216b0963f560bb7e362b45c789f92/raw/mm2_values.json"
 local BARS_IMAGE_URL = "https://i.ibb.co/8L031FN7/bars.jpg"
 local BARS_LOCAL_FILE = "bosya_bars_v2.jpg"
+local TYPE_SOUND_ID = "rbxassetid://9118823107"
 
 for _, name in ipairs({ "MM2BarsByBosya", "BosyaMM2CleanUI", "BosyaMM2InvUI", "BosyaMM2Overlay" }) do
     local old = PlayerGui:FindFirstChild(name)
@@ -16,38 +18,69 @@ for _, name in ipairs({ "MM2BarsByBosya", "BosyaMM2CleanUI", "BosyaMM2InvUI", "B
 end
 
 local THEME = {
-    Bg = Color3.fromRGB(18, 20, 26),
-    BgSoft = Color3.fromRGB(28, 31, 39),
-    BgHover = Color3.fromRGB(42, 47, 58),
-    Border = Color3.fromRGB(58, 64, 76),
-    Text = Color3.fromRGB(242, 244, 248),
-    Muted = Color3.fromRGB(170, 178, 190),
-    Up = Color3.fromRGB(120, 205, 140),
-    Down = Color3.fromRGB(220, 115, 115),
-    Stable = Color3.fromRGB(195, 200, 210)
+    Bg = Color3.fromRGB(22, 24, 30),
+    BgSoft = Color3.fromRGB(34, 38, 48),
+    BgHover = Color3.fromRGB(48, 53, 66),
+    Border = Color3.fromRGB(68, 74, 88),
+    Text = Color3.fromRGB(245, 247, 250),
+    Muted = Color3.fromRGB(175, 182, 195),
+    StripOuter = Color3.fromRGB(190, 194, 200),
+    StripWin = Color3.fromRGB(64, 196, 122),
+    StripLose = Color3.fromRGB(218, 76, 76),
+    StripFair = Color3.fromRGB(115, 125, 140),
+    DotStable = Color3.fromRGB(120, 175, 245),
+    DotUp = Color3.fromRGB(95, 215, 130),
+    DotDown = Color3.fromRGB(235, 95, 95),
+    DotFluct = Color3.fromRGB(195, 130, 245),
+    BadgeTop = Color3.fromRGB(46, 175, 105),
+    BadgeNorm = Color3.fromRGB(70, 120, 215),
+    BadgeLow = Color3.fromRGB(215, 60, 65),
+    BubbleBg = Color3.fromRGB(248, 249, 252),
+    BubbleText = Color3.fromRGB(26, 28, 34)
 }
 
 local state = {
     device = "PC",
     valuesEnabled = true,
+    soundEnabled = true,
     itemsByKey = {},
     itemsByRarityKey = {},
     mm2Database = {},
     allTags = {},
     cardToItem = setmetatable({}, { __mode = "k" }),
+    playerValueCache = {},
     selectedPlayerName = LocalPlayer.Name,
     selectedTotalValue = 0,
-    selectedItemsCount = 0,
     inTradeNow = false,
+    lastYourSum = 0,
+    lastTheirSum = 0,
     savedBarsPos = nil,
-    barsQuotes = {
-        "Барс на месте. Выбери ник сверху, чтобы чекнуть весь инвентарь игрока.",
-        "Нажми на любое оружие в инвентаре или трейде — покажу цену и тренд.",
-        "Смотри на полоску сверху трейда, чтобы не уйти в минус.",
-        "Кнопка сверху скрывает и возвращает ценники без лагов."
-    },
-    quoteIdx = 1
+    lastClickTime = 0,
+    typeSeq = 0,
+    lastTradeSpeechKey = ""
 }
+
+local typeSound = Instance.new("Sound")
+typeSound.Name = "BosyaTypeSound"
+typeSound.SoundId = TYPE_SOUND_ID
+typeSound.Volume = 0.25
+typeSound.Parent = SoundService
+
+local function playTypeBlip()
+    if not state.soundEnabled then return end
+    pcall(function()
+        typeSound.PlaybackSpeed = 0.92 + (math.random() * 0.26)
+        typeSound:Play()
+    end)
+end
+
+local function getViewport()
+    local cam = workspace.CurrentCamera
+    if cam then
+        return cam.ViewportSize
+    end
+    return Vector2.new(800, 450)
+end
 
 local function loadMM2Database()
     local ok, db = pcall(function()
@@ -129,7 +162,6 @@ local function detectCardRarity(card)
     if bar and bar:IsA("GuiObject") then
         local c = bar.BackgroundColor3
         local r, g, b = c.R, c.G, c.B
-        -- Сначала проверяем фиолетовый (Ancient) и розовый (Godly), чтобы они не путались с синим (Rare)
         if b > 0.5 and r > 0.25 and g < 0.35 then
             if r > 0.6 then return "godly" end
             return "ancient"
@@ -168,6 +200,73 @@ local function fmtNum(n)
     return string.format("%.1f", r)
 end
 
+local function evaluateItem(itemData)
+    local tr = tostring(itemData.trend or "Stable"):lower()
+    local dm = parseNumber(itemData.demand)
+    local score = 6
+
+    if dm then
+        if dm <= 10 then
+            score = math.clamp(math.floor(dm + 0.5), 0, 10)
+        else
+            score = math.clamp(math.floor((dm / 10) + 0.5), 0, 10)
+        end
+    else
+        if tr:find("over") or tr:find("hyp") then
+            score = 9
+        elseif tr:find("ris") or tr:find("раст") or tr:find("imp") then
+            score = 8
+        elseif tr:find("fluct") then
+            score = 5
+        elseif tr:find("drop") or tr:find("under") or tr:find("пад") or tr:find("low") then
+            score = 3
+        else
+            score = (itemData.value >= 100) and 7 or 6
+        end
+    end
+
+    if tr:find("over") or tr:find("hyp") then
+        score = math.min(10, score + 1)
+    elseif tr:find("drop") or tr:find("under") or tr:find("пад") then
+        score = math.max(1, score - 2)
+    end
+
+    local badgeText, badgeColor, isLow, verdict
+    if score >= 8 then
+        badgeText = "ТОП"
+        badgeColor = THEME.BadgeTop
+        isLow = false
+        verdict = "Топ, смело бери!"
+    elseif score >= 5 then
+        badgeText = "НОРМ"
+        badgeColor = THEME.BadgeNorm
+        isLow = false
+        verdict = "Норм, можно брать по цене."
+    else
+        badgeText = "ЛОУ"
+        badgeColor = THEME.BadgeLow
+        isLow = true
+        verdict = "Хард-трейд, лучше не брать!"
+    end
+
+    return score, badgeText, badgeColor, isLow, verdict
+end
+
+local function getTrendMeta(trendStr)
+    local t = tostring(trendStr or "Stable"):lower()
+    if t:find("over") or t:find("hyp") then
+        return "OVERPAID", THEME.DotUp
+    elseif t:find("ris") or t:find("раст") or t:find("imp") then
+        return "RISING", THEME.DotUp
+    elseif t:find("drop") or t:find("under") or t:find("пад") or t:find("low") then
+        return "DROPPING", THEME.DotDown
+    elseif t:find("fluct") then
+        return "FLUCTUATING", THEME.DotFluct
+    else
+        return "STABLE", THEME.DotStable
+    end
+end
+
 local function isTrulyVisible(obj)
     local cur = obj
     while cur and not cur:IsA("ScreenGui") do
@@ -186,12 +285,12 @@ local function loadValues()
     local raw = httpFetch(VALUES_URL .. "?t=" .. tostring(os.time()))
     if not raw then
         warn("[Bosya] Не удалось загрузить mm2_values.json")
-        return
+        return 0
     end
     local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
     if not ok or type(decoded) ~= "table" then
         warn("[Bosya] Ошибка чтения JSON")
-        return
+        return 0
     end
 
     local count = 0
@@ -210,7 +309,7 @@ local function loadValues()
         end
     end
 
-    local function registerItem(name, val, trend, rarityRaw)
+    local function registerItem(name, val, trend, demand, rarityRaw)
         local num = parseNumber(val)
         if not name or not num or num <= 0 then return end
         local ck = cleanKey(name)
@@ -218,7 +317,8 @@ local function loadValues()
             local entry = {
                 name = tostring(name),
                 value = num,
-                trend = tostring(trend or "Стабильно"),
+                trend = tostring(trend or "Stable"),
+                demand = demand,
                 rarity = normRarity(rarityRaw)
             }
             addEntry(ck, entry)
@@ -227,7 +327,6 @@ local function loadValues()
             if #baseNoType >= 3 and baseNoType ~= ck then
                 addEntry(baseNoType, entry)
             end
-
             if ck:sub(1, 6) == "chroma" then
                 addEntry("c" .. ck:sub(7), entry)
             end
@@ -243,7 +342,7 @@ local function loadValues()
         if type(tbl) ~= "table" then return end
 
         local currentRarity = normRarity(parentKey) or inheritedRarity
-        local foundName, foundVal, foundTrend, foundRarity
+        local foundName, foundVal, foundTrend, foundDemand, foundRarity
 
         for k, v in pairs(tbl) do
             if type(k) == "string" then
@@ -252,8 +351,10 @@ local function loadValues()
                     foundName = v
                 elseif kl == "value" or kl == "val" or kl == "price" or kl == "v" or kl == "supreme" then
                     foundVal = v
-                elseif kl == "trend" or kl == "stability" or kl == "demand" or kl == "status" then
+                elseif kl == "trend" or kl == "stability" or kl == "status" then
                     foundTrend = v
+                elseif kl == "demand" or kl == "score" or kl == "rating" then
+                    foundDemand = v
                 elseif kl == "rarity" or kl == "tier" or kl == "category" then
                     foundRarity = v
                 end
@@ -261,7 +362,7 @@ local function loadValues()
         end
 
         if foundVal ~= nil and (foundName ~= nil or type(parentKey) == "string") then
-            registerItem(foundName or parentKey, foundVal, foundTrend, foundRarity or currentRarity)
+            registerItem(foundName or parentKey, foundVal, foundTrend, foundDemand, foundRarity or currentRarity)
             return
         end
 
@@ -271,7 +372,7 @@ local function loadValues()
             elseif type(k) == "string" and (type(v) == "number" or type(v) == "string") then
                 local kl = k:lower()
                 if kl ~= "updated" and kl ~= "timestamp" and kl ~= "version" then
-                    registerItem(k, v, "Стабильно", currentRarity)
+                    registerItem(k, v, "Stable", nil, currentRarity)
                 end
             end
         end
@@ -279,6 +380,7 @@ local function loadValues()
 
     walk(decoded, nil, nil)
     print("[Bosya] Загружено цен из Gist:", count)
+    return count
 end
 
 local function pickBestCandidate(ck, rarityHint)
@@ -290,7 +392,6 @@ local function pickBestCandidate(ck, rarityHint)
     local list = state.itemsByKey[ck]
     if not list or #list == 0 then return nil end
 
-    -- Если с этим именем только 1 предмет (например, Harvester), отдаём его сразу
     if #list == 1 then
         if (rarityHint == "common" or rarityHint == "uncommon") and list[1].value > 50 and list[1].rarity ~= rarityHint then
             return nil
@@ -298,7 +399,6 @@ local function pickBestCandidate(ck, rarityHint)
         return list[1]
     end
 
-    -- Если в базе несколько предметов с одним именем (например, Sunset Uncommon и Sunset Godly)
     if rarityHint == "common" or rarityHint == "uncommon" or rarityHint == "rare" then
         local bestLow = nil
         for _, e in ipairs(list) do
@@ -397,16 +497,14 @@ end
 
 local function calculatePlayerInventory(playerName)
     local invData = fetchPlayerInventory(playerName)
-    if not invData then
-        return nil, 0, {}
-    end
+    if not invData then return nil, 0, {} end
 
     local total = 0
     local totalItems = 0
     local foundList = {}
     local seenIds = {}
 
-    local function processOwned(ownedTable)
+    local function processOwned(ownedTable, category)
         if type(ownedTable) ~= "table" then return end
         for itemId, amount in pairs(ownedTable) do
             if not seenIds[itemId] then
@@ -419,6 +517,8 @@ local function calculatePlayerInventory(playerName)
                         total = total + sum
                         totalItems = totalItems + qty
                         table.insert(foundList, {
+                            id = itemId,
+                            category = category,
                             name = data.name,
                             value = data.value,
                             qty = qty,
@@ -431,20 +531,82 @@ local function calculatePlayerInventory(playerName)
     end
 
     if type(invData.Weapons) == "table" then
-        processOwned(invData.Weapons.Owned or invData.Weapons)
+        processOwned(invData.Weapons.Owned or invData.Weapons, "Weapons")
     end
     if type(invData.Pets) == "table" then
-        processOwned(invData.Pets.Owned or invData.Pets)
+        processOwned(invData.Pets.Owned or invData.Pets, "Pets")
     end
     if not invData.Weapons and not invData.Pets then
-        processOwned(invData)
+        processOwned(invData, "Weapons")
     end
 
-    table.sort(foundList, function(a, b)
-        return a.sum > b.sum
-    end)
-
+    table.sort(foundList, function(a, b) return a.sum > b.sum end)
+    state.playerValueCache[playerName] = total
     return total, totalItems, foundList
+end
+
+local function sendOfferItem(itemId, category)
+    local tradeFolder = ReplicatedStorage:FindFirstChild("Trade")
+    local offerRemote = tradeFolder and tradeFolder:FindFirstChild("OfferItem")
+    if not offerRemote then
+        offerRemote = ReplicatedStorage:FindFirstChild("OfferItem", true)
+    end
+    if offerRemote and offerRemote:IsA("RemoteEvent") then
+        pcall(function()
+            offerRemote:FireServer(itemId, category or "Weapons")
+        end)
+        return true
+    end
+    return false
+end
+
+local function runAutoOffer(mode)
+    if not state.inTradeNow then return "Сначала открой трейд!" end
+    local theirSum = state.lastTheirSum
+    if theirSum <= 0 then
+        return "Подожди, пока соперник положит предметы!"
+    end
+
+    local targetSum = theirSum
+    if mode == "MEGA_WIN" then
+        targetSum = theirSum * 0.55
+    elseif mode == "WIN" then
+        targetSum = theirSum * 0.75
+    elseif mode == "SMALL_WIN" then
+        targetSum = theirSum * 0.90
+    elseif mode == "FAIR" then
+        targetSum = theirSum * 1.00
+    elseif mode == "LOSE" then
+        targetSum = theirSum * 1.25
+    end
+
+    local _, _, myItems = calculatePlayerInventory(LocalPlayer.Name)
+    if not myItems or #myItems == 0 then
+        return "Не удалось прочитать твой инвентарь."
+    end
+
+    local chosen = {}
+    local currentSum = 0
+    for _, item in ipairs(myItems) do
+        if #chosen >= 4 then break end
+        if item.value <= (targetSum - currentSum) * 1.15 and item.value >= 1 then
+            table.insert(chosen, item)
+            currentSum = currentSum + item.value
+            if currentSum >= targetSum * 0.92 then
+                break
+            end
+        end
+    end
+
+    if #chosen == 0 then
+        return "Нет подходящих предметов под эту цель."
+    end
+
+    for _, item in ipairs(chosen) do
+        sendOfferItem(item.id, item.category)
+        task.wait(0.12)
+    end
+    return "Закинул " .. tostring(#chosen) .. " шт. на " .. fmtNum(currentSum) .. "!"
 end
 
 local function getCardQuantity(card)
@@ -459,12 +621,19 @@ local function getCardQuantity(card)
     return 1
 end
 
+-- Исправленный поиск окна трейда: работает и на ПК (TradeGUI), и на телефоне (TradeGUI_Phone)
 local function findActiveTradeFrame()
-    local tradeGui = PlayerGui:FindFirstChild("TradeGUI") or PlayerGui:FindFirstChild("TradeGUI_Phone")
-    if tradeGui and tradeGui:IsA("ScreenGui") and tradeGui.Enabled then
-        local container = tradeGui:FindFirstChild("Container")
-        if container and container:IsA("GuiObject") and isTrulyVisible(container) then
-            return container
+    for _, sg in ipairs(PlayerGui:GetChildren()) do
+        if sg:IsA("ScreenGui") and sg.Enabled and sg.Name:lower():find("trade") then
+            local container = sg:FindFirstChild("Container") or sg:FindFirstChild("Trade") or sg:FindFirstChild("Main")
+            if container and container:IsA("GuiObject") and isTrulyVisible(container) and container.AbsoluteSize.X > 120 then
+                return container
+            end
+            for _, child in ipairs(sg:GetChildren()) do
+                if child:IsA("GuiObject") and isTrulyVisible(child) and child.AbsoluteSize.X > 120 and child.AbsoluteSize.Y > 120 then
+                    return child
+                end
+            end
         end
     end
     return nil
@@ -535,6 +704,31 @@ gui.Parent = PlayerGui
 
 local barsAsset = loadBarsAsset()
 
+local function typeText(label, fullText, delayPerChar)
+    state.typeSeq = state.typeSeq + 1
+    local mySeq = state.typeSeq
+    delayPerChar = delayPerChar or 0.022
+
+    task.spawn(function()
+        label.Text = ""
+        local chars = {}
+        for _, code in utf8.codes(fullText) do
+            table.insert(chars, utf8.char(code))
+        end
+
+        local acc = ""
+        for i = 1, #chars do
+            if state.typeSeq ~= mySeq or not label.Parent then return end
+            acc = acc .. chars[i]
+            label.Text = acc
+            if i % 2 == 1 and chars[i] ~= " " then
+                playTypeBlip()
+            end
+            task.wait(delayPerChar)
+        end
+    end)
+end
+
 local pickFrame = Instance.new("Frame")
 pickFrame.Size = UDim2.new(0, 300, 0, 200)
 pickFrame.Position = UDim2.new(0.5, -150, 0.5, -100)
@@ -542,9 +736,7 @@ pickFrame.BackgroundColor3 = THEME.Bg
 pickFrame.BorderSizePixel = 0
 pickFrame.Parent = gui
 Instance.new("UICorner", pickFrame).CornerRadius = UDim.new(0, 10)
-local pStroke = Instance.new("UIStroke", pickFrame)
-pStroke.Color = THEME.Border
-pStroke.Thickness = 1
+Instance.new("UIStroke", pickFrame).Color = THEME.Border
 
 local pickTitle = Instance.new("TextLabel")
 pickTitle.Size = UDim2.new(1, -20, 0, 32)
@@ -557,6 +749,86 @@ pickTitle.TextSize = 17
 pickTitle.Parent = pickFrame
 
 local startOverlay
+
+local function showStartupSplash(onDone)
+    local splash = Instance.new("Frame")
+    splash.Size = UDim2.new(0, 330, 0, 166)
+    splash.Position = UDim2.new(0.5, -165, 0.5, -83)
+    splash.BackgroundColor3 = THEME.Bg
+    splash.BorderSizePixel = 0
+    splash.Parent = gui
+    Instance.new("UICorner", splash).CornerRadius = UDim.new(0, 12)
+    Instance.new("UIStroke", splash).Color = THEME.Border
+
+    local img = Instance.new("ImageLabel")
+    img.Size = UDim2.new(0, 72, 0, 72)
+    img.Position = UDim2.new(0, 14, 0, 16)
+    img.BackgroundTransparency = 1
+    img.Image = barsAsset
+    img.ScaleType = Enum.ScaleType.Crop
+    img.Parent = splash
+    Instance.new("UICorner", img).CornerRadius = UDim.new(0, 12)
+
+    local bubble = Instance.new("Frame")
+    bubble.Size = UDim2.new(1, -104, 0, 72)
+    bubble.Position = UDim2.new(0, 94, 0, 16)
+    bubble.BackgroundColor3 = THEME.BubbleBg
+    bubble.BorderSizePixel = 0
+    bubble.Parent = splash
+    Instance.new("UICorner", bubble).CornerRadius = UDim.new(0, 10)
+
+    local bText = Instance.new("TextLabel")
+    bText.Size = UDim2.new(1, -14, 1, -10)
+    bText.Position = UDim2.new(0, 7, 0, 5)
+    bText.BackgroundTransparency = 1
+    bText.Text = ""
+    bText.TextColor3 = THEME.BubbleText
+    bText.Font = Enum.Font.GothamBold
+    bText.TextSize = 12
+    bText.TextWrapped = true
+    bText.TextXAlignment = Enum.TextXAlignment.Left
+    bText.TextYAlignment = Enum.TextYAlignment.Center
+    bText.Parent = bubble
+
+    local barBg = Instance.new("Frame")
+    barBg.Size = UDim2.new(1, -28, 0, 14)
+    barBg.Position = UDim2.new(0, 14, 1, -48)
+    barBg.BackgroundColor3 = THEME.BgSoft
+    barBg.BorderSizePixel = 0
+    barBg.Parent = splash
+    Instance.new("UICorner", barBg).CornerRadius = UDim.new(0, 7)
+
+    local barFill = Instance.new("Frame")
+    barFill.Size = UDim2.new(0.15, 0, 1, 0)
+    barFill.BackgroundColor3 = THEME.StripWin
+    barFill.BorderSizePixel = 0
+    barFill.Parent = barBg
+    Instance.new("UICorner", barFill).CornerRadius = UDim.new(0, 7)
+
+    local stLbl = Instance.new("TextLabel")
+    stLbl.Size = UDim2.new(1, -28, 0, 20)
+    stLbl.Position = UDim2.new(0, 14, 1, -28)
+    stLbl.BackgroundTransparency = 1
+    stLbl.Text = "Загружаю базу MM2 и цены..."
+    stLbl.TextColor3 = THEME.Muted
+    stLbl.Font = Enum.Font.GothamBold
+    stLbl.TextSize = 12
+    stLbl.Parent = splash
+
+    typeText(bText, "Привет! Я Барс от Bosya. Сейчас загружу свежие цены и помогу не слить в трейде!", 0.022)
+
+    task.spawn(function()
+        loadMM2Database()
+        barFill.Size = UDim2.new(0.55, 0, 1, 0)
+        local loaded = loadValues()
+        barFill.Size = UDim2.new(1, 0, 1, 0)
+        stLbl.Text = "Цены загружены (" .. tostring(loaded) .. " шт.) • Готово!"
+        stLbl.TextColor3 = THEME.StripWin
+        task.wait(1.2)
+        splash:Destroy()
+        onDone()
+    end)
+end
 
 local function addDevBtn(text, mode, y)
     local b = Instance.new("TextButton")
@@ -574,11 +846,7 @@ local function addDevBtn(text, mode, y)
     b.MouseButton1Click:Connect(function()
         state.device = mode
         pickFrame:Destroy()
-        task.spawn(function()
-            loadMM2Database()
-            loadValues()
-            startOverlay()
-        end)
+        showStartupSplash(startOverlay)
     end)
 end
 
@@ -590,52 +858,65 @@ startOverlay = function()
     local isPhone = (state.device == "Phone")
     local isTablet = (state.device == "Tablet")
 
-    local invFontSize = isPhone and 14 or (isTablet and 16 or 17)
-    local tradeFontSize = isPhone and 17 or (isTablet and 19 or 21)
-    local barsSize = isPhone and 80 or (isTablet and 100 or 112)
+    local invFontSize = isPhone and 11 or (isTablet and 13 or 14)
+    local tradeFontSize = isPhone and 12 or (isTablet and 14 or 15)
+    local barsSize = isPhone and 54 or (isTablet and 80 or 90)
 
+    -- 1. Верхняя панель
     local topHolder = Instance.new("Frame")
     topHolder.Name = "TopHolder"
-    topHolder.Size = UDim2.new(0, isPhone and 330 or 430, 0, isPhone and 36 or 40)
-    topHolder.Position = UDim2.new(0.5, -(isPhone and 165 or 215), 0, 12)
+    topHolder.Size = UDim2.new(0, isPhone and 320 or 450, 0, isPhone and 32 or 38)
+    topHolder.Position = UDim2.new(0.5, -(isPhone and 160 or 225), 0, isPhone and 6 or 10)
     topHolder.BackgroundTransparency = 1
     topHolder.Parent = gui
 
     local topPill = Instance.new("TextButton")
-    topPill.Size = UDim2.new(0.62, -4, 1, 0)
-    topPill.Position = UDim2.new(0, 0, 0, 0)
+    topPill.Size = UDim2.new(0.54, -4, 1, 0)
     topPill.BackgroundColor3 = THEME.Bg
     topPill.BackgroundTransparency = 0.08
     topPill.Text = "Вэлью: 0 (Скрыть)"
     topPill.TextColor3 = THEME.Text
     topPill.Font = Enum.Font.GothamBold
-    topPill.TextSize = isPhone and 13 or 15
+    topPill.TextSize = isPhone and 11 or 14
     topPill.Parent = topHolder
     Instance.new("UICorner", topPill).CornerRadius = UDim.new(0, 8)
-    local tpStroke = Instance.new("UIStroke", topPill)
-    tpStroke.Color = THEME.Border
-    tpStroke.Thickness = 1
+    Instance.new("UIStroke", topPill).Color = THEME.Border
 
     local playerBtn = Instance.new("TextButton")
-    playerBtn.Size = UDim2.new(0.38, -4, 1, 0)
-    playerBtn.Position = UDim2.new(0.62, 4, 0, 0)
+    playerBtn.Size = UDim2.new(0.36, -4, 1, 0)
+    playerBtn.Position = UDim2.new(0.54, 4, 0, 0)
     playerBtn.BackgroundColor3 = THEME.BgSoft
     playerBtn.BackgroundTransparency = 0.05
     playerBtn.Text = "Игрок: " .. LocalPlayer.Name
     playerBtn.TextColor3 = THEME.Text
     playerBtn.Font = Enum.Font.GothamBold
-    playerBtn.TextSize = isPhone and 12 or 14
+    playerBtn.TextSize = isPhone and 11 or 13
     playerBtn.TextTruncate = Enum.TextTruncate.AtEnd
     playerBtn.Parent = topHolder
     Instance.new("UICorner", playerBtn).CornerRadius = UDim.new(0, 8)
-    local pbStroke = Instance.new("UIStroke", playerBtn)
-    pbStroke.Color = THEME.Border
-    pbStroke.Thickness = 1
+    Instance.new("UIStroke", playerBtn).Color = THEME.Border
+
+    local soundBtn = Instance.new("TextButton")
+    soundBtn.Size = UDim2.new(0.10, -2, 1, 0)
+    soundBtn.Position = UDim2.new(0.90, 2, 0, 0)
+    soundBtn.BackgroundColor3 = THEME.BgSoft
+    soundBtn.Text = "🔊"
+    soundBtn.TextColor3 = THEME.Text
+    soundBtn.Font = Enum.Font.GothamBold
+    soundBtn.TextSize = isPhone and 13 or 15
+    soundBtn.Parent = topHolder
+    Instance.new("UICorner", soundBtn).CornerRadius = UDim.new(0, 8)
+    Instance.new("UIStroke", soundBtn).Color = THEME.Border
+
+    soundBtn.MouseButton1Click:Connect(function()
+        state.soundEnabled = not state.soundEnabled
+        soundBtn.Text = state.soundEnabled and "🔊" or "🔇"
+    end)
 
     makeDraggable(topPill, topHolder, false)
 
     local dropdown = Instance.new("ScrollingFrame")
-    dropdown.Size = UDim2.new(0.55, 0, 0, isPhone and 170 or 220)
+    dropdown.Size = UDim2.new(0.55, 0, 0, isPhone and 150 or 210)
     dropdown.Position = UDim2.new(0.45, 0, 1, 6)
     dropdown.BackgroundColor3 = THEME.Bg
     dropdown.BackgroundTransparency = 0.04
@@ -645,14 +926,11 @@ startOverlay = function()
     dropdown.CanvasSize = UDim2.new(0, 0, 0, 0)
     dropdown.Parent = topHolder
     Instance.new("UICorner", dropdown).CornerRadius = UDim.new(0, 8)
-    local ddStroke = Instance.new("UIStroke", dropdown)
-    ddStroke.Color = THEME.Border
-    ddStroke.Thickness = 1
+    Instance.new("UIStroke", dropdown).Color = THEME.Border
 
     local ddLayout = Instance.new("UIListLayout", dropdown)
     ddLayout.Padding = UDim.new(0, 4)
     ddLayout.SortOrder = Enum.SortOrder.LayoutOrder
-
     local ddPad = Instance.new("UIPadding", dropdown)
     ddPad.PaddingTop = UDim.new(0, 6)
     ddPad.PaddingBottom = UDim.new(0, 6)
@@ -678,219 +956,255 @@ startOverlay = function()
         end
     end)
 
-    -- ОТДЕЛЬНАЯ ПОЛОСКА ТРЕЙДА
-    local stripW = isPhone and 320 or 440
-    local stripH = isPhone and 62 or 70
+    -- 2. ВЕРХНЯЯ ПОЛОСКА ТРЕЙДА (WIN / LOSE / FAIR)
+    local stripW = isPhone and 220 or 330
+    local stripH = isPhone and 44 or 56
 
     local tradeStrip = Instance.new("Frame")
     tradeStrip.Name = "BosyaTradeStrip"
     tradeStrip.Size = UDim2.new(0, stripW, 0, stripH)
-    tradeStrip.Position = UDim2.new(0.5, -math.floor(stripW / 2), 0, 62)
-    tradeStrip.BackgroundColor3 = THEME.Bg
-    tradeStrip.BackgroundTransparency = 0.04
+    tradeStrip.Position = UDim2.new(0.5, -math.floor(stripW / 2), 0, 6)
+    tradeStrip.BackgroundColor3 = THEME.StripOuter
     tradeStrip.BorderSizePixel = 0
     tradeStrip.Visible = false
     tradeStrip.Parent = gui
     Instance.new("UICorner", tradeStrip).CornerRadius = UDim.new(0, 10)
     local tsStroke = Instance.new("UIStroke", tradeStrip)
-    tsStroke.Color = THEME.Border
+    tsStroke.Color = Color3.fromRGB(140, 145, 152)
     tsStroke.Thickness = 1.5
 
     makeDraggable(tradeStrip, tradeStrip, false)
 
-    local stripGiveLbl = Instance.new("TextLabel")
-    stripGiveLbl.Size = UDim2.new(0.34, -8, 0, 24)
-    stripGiveLbl.Position = UDim2.new(0, 10, 0, 6)
-    stripGiveLbl.BackgroundTransparency = 1
-    stripGiveLbl.Text = "Даёшь: 0"
-    stripGiveLbl.TextColor3 = THEME.Text
-    stripGiveLbl.Font = Enum.Font.GothamBold
-    stripGiveLbl.TextSize = isPhone and 12 or 14
-    stripGiveLbl.TextXAlignment = Enum.TextXAlignment.Left
-    stripGiveLbl.Parent = tradeStrip
+    local stripHeader = Instance.new("TextLabel")
+    stripHeader.Size = UDim2.new(1, 0, 0, isPhone and 14 or 16)
+    stripHeader.Position = UDim2.new(0, 0, 0, 1)
+    stripHeader.BackgroundTransparency = 1
+    stripHeader.Text = "FAIR"
+    stripHeader.TextColor3 = Color3.fromRGB(32, 35, 40)
+    stripHeader.Font = Enum.Font.GothamBlack
+    stripHeader.TextSize = isPhone and 10 or 12
+    stripHeader.Parent = tradeStrip
 
-    local stripVerdictLbl = Instance.new("TextLabel")
-    stripVerdictLbl.Size = UDim2.new(0.32, 0, 0, 24)
-    stripVerdictLbl.Position = UDim2.new(0.34, 0, 0, 6)
-    stripVerdictLbl.BackgroundTransparency = 1
-    stripVerdictLbl.Text = "РОВНО (0)"
-    stripVerdictLbl.TextColor3 = THEME.Stable
-    stripVerdictLbl.Font = Enum.Font.GothamBold
-    stripVerdictLbl.TextSize = isPhone and 13 or 16
-    stripVerdictLbl.TextXAlignment = Enum.TextXAlignment.Center
-    stripVerdictLbl.Parent = tradeStrip
+    local stripInner = Instance.new("Frame")
+    stripInner.Size = UDim2.new(1, -8, 1, -(isPhone and 18 or 21))
+    stripInner.Position = UDim2.new(0, 4, 0, isPhone and 14 or 17)
+    stripInner.BackgroundColor3 = THEME.StripFair
+    stripInner.BorderSizePixel = 0
+    stripInner.Parent = tradeStrip
+    Instance.new("UICorner", stripInner).CornerRadius = UDim.new(0, 7)
 
-    local stripTakeLbl = Instance.new("TextLabel")
-    stripTakeLbl.Size = UDim2.new(0.34, -10, 0, 24)
-    stripTakeLbl.Position = UDim2.new(0.66, 0, 0, 6)
-    stripTakeLbl.BackgroundTransparency = 1
-    stripTakeLbl.Text = "Получаешь: 0"
-    stripTakeLbl.TextColor3 = THEME.Text
-    stripTakeLbl.Font = Enum.Font.GothamBold
-    stripTakeLbl.TextSize = isPhone and 12 or 14
-    stripTakeLbl.TextXAlignment = Enum.TextXAlignment.Right
-    stripTakeLbl.Parent = tradeStrip
+    local stripLeftLbl = Instance.new("TextLabel")
+    stripLeftLbl.Size = UDim2.new(0.36, -6, 1, 0)
+    stripLeftLbl.Position = UDim2.new(0, 6, 0, 0)
+    stripLeftLbl.BackgroundTransparency = 1
+    stripLeftLbl.Text = "0"
+    stripLeftLbl.TextColor3 = Color3.new(1, 1, 1)
+    stripLeftLbl.Font = Enum.Font.GothamBlack
+    stripLeftLbl.TextSize = isPhone and 15 or 22
+    stripLeftLbl.TextXAlignment = Enum.TextXAlignment.Left
+    stripLeftLbl.Parent = stripInner
 
-    local stripBarBg = Instance.new("Frame")
-    stripBarBg.Size = UDim2.new(1, -20, 0, 14)
-    stripBarBg.Position = UDim2.new(0, 10, 0, 34)
-    stripBarBg.BackgroundColor3 = THEME.BgSoft
-    stripBarBg.BorderSizePixel = 0
-    stripBarBg.Parent = tradeStrip
-    Instance.new("UICorner", stripBarBg).CornerRadius = UDim.new(0, 6)
-    local sbStroke = Instance.new("UIStroke", stripBarBg)
-    sbStroke.Color = THEME.Border
-    sbStroke.Thickness = 1
+    local stripMidLbl = Instance.new("TextLabel")
+    stripMidLbl.Size = UDim2.new(0.28, 0, 1, 0)
+    stripMidLbl.Position = UDim2.new(0.36, 0, 0, 0)
+    stripMidLbl.BackgroundTransparency = 1
+    stripMidLbl.Text = "0"
+    stripMidLbl.TextColor3 = Color3.new(1, 1, 1)
+    stripMidLbl.Font = Enum.Font.GothamBold
+    stripMidLbl.TextSize = isPhone and 11 or 15
+    stripMidLbl.TextXAlignment = Enum.TextXAlignment.Center
+    stripMidLbl.Parent = stripInner
 
-    local stripBarFill = Instance.new("Frame")
-    stripBarFill.Size = UDim2.new(0.5, 0, 1, 0)
-    stripBarFill.BackgroundColor3 = THEME.Stable
-    stripBarFill.BorderSizePixel = 0
-    stripBarFill.Parent = stripBarBg
-    Instance.new("UICorner", stripBarFill).CornerRadius = UDim.new(0, 6)
+    local stripRightLbl = Instance.new("TextLabel")
+    stripRightLbl.Size = UDim2.new(0.36, -6, 1, 0)
+    stripRightLbl.Position = UDim2.new(0.64, 0, 0, 0)
+    stripRightLbl.BackgroundTransparency = 1
+    stripRightLbl.Text = "0"
+    stripRightLbl.TextColor3 = Color3.new(1, 1, 1)
+    stripRightLbl.Font = Enum.Font.GothamBlack
+    stripRightLbl.TextSize = isPhone and 15 or 22
+    stripRightLbl.TextXAlignment = Enum.TextXAlignment.Right
+    stripRightLbl.Parent = stripInner
 
-    local stripCenterLine = Instance.new("Frame")
-    stripCenterLine.Size = UDim2.new(0, 2, 1, 4)
-    stripCenterLine.Position = UDim2.new(0.5, -1, 0, -2)
-    stripCenterLine.BackgroundColor3 = THEME.Text
-    stripCenterLine.BorderSizePixel = 0
-    stripCenterLine.ZIndex = stripBarFill.ZIndex + 2
-    stripCenterLine.Parent = stripBarBg
+    -- 3. ПАНЕЛЬ AUTO OFFER (на ПК — вертикальная справа, на телефоне — компактная горизонтальная снизу)
+    local autoPanel = Instance.new("Frame")
+    autoPanel.Name = "BosyaAutoOffer"
+    autoPanel.BackgroundColor3 = THEME.Bg
+    autoPanel.BackgroundTransparency = 0.05
+    autoPanel.BorderSizePixel = 0
+    autoPanel.Visible = false
+    autoPanel.Parent = gui
+    Instance.new("UICorner", autoPanel).CornerRadius = UDim.new(0, 9)
+    Instance.new("UIStroke", autoPanel).Color = THEME.Border
 
-    local scaleLbls = {
-        { text = "ЛУЗ", align = Enum.TextXAlignment.Left },
-        { text = "РОВНО", align = Enum.TextXAlignment.Center },
-        { text = "ВИН", align = Enum.TextXAlignment.Right }
-    }
-    for _, sc in ipairs(scaleLbls) do
-        local l = Instance.new("TextLabel")
-        l.Size = UDim2.new(1, -20, 0, 14)
-        l.Position = UDim2.new(0, 10, 1, -16)
-        l.BackgroundTransparency = 1
-        l.Text = sc.text
-        l.TextColor3 = THEME.Muted
-        l.Font = Enum.Font.GothamBold
-        l.TextSize = 10
-        l.TextXAlignment = sc.align
-        l.Parent = tradeStrip
+    if isPhone then
+        autoPanel.Size = UDim2.new(0, 330, 0, 34)
+        autoPanel.Position = UDim2.new(0.5, -165, 1, -40)
+    else
+        autoPanel.Size = UDim2.new(0, 136, 0, 198)
+        autoPanel.Position = UDim2.new(1, -148, 0.5, -99)
+        local autoTitle = Instance.new("TextLabel")
+        autoTitle.Size = UDim2.new(1, 0, 0, 24)
+        autoTitle.BackgroundTransparency = 1
+        autoTitle.Text = "AUTO OFFER"
+        autoTitle.TextColor3 = THEME.Text
+        autoTitle.Font = Enum.Font.GothamBlack
+        autoTitle.TextSize = 12
+        autoTitle.Parent = autoPanel
     end
 
-    -- Барс + облачко реплик
-    local defaultBarsPos = UDim2.new(1, -(barsSize + 18), 1, -(barsSize + 18))
+    makeDraggable(autoPanel, autoPanel, false)
+
+    -- 4. БАРС + ОБЛАЧКО РЕПЛИК
+    local defaultBarsPos = UDim2.new(1, -(barsSize + 14), 1, -(barsSize + 14))
     state.savedBarsPos = defaultBarsPos
 
     local barsHolder = Instance.new("Frame")
     barsHolder.Name = "BarsHolder"
     barsHolder.Size = UDim2.new(0, barsSize, 0, barsSize)
     barsHolder.Position = defaultBarsPos
-    barsHolder.BackgroundColor3 = THEME.Bg
-    barsHolder.BorderSizePixel = 0
+    barsHolder.BackgroundTransparency = 1
     barsHolder.Parent = gui
-    Instance.new("UICorner", barsHolder).CornerRadius = UDim.new(0, 12)
-    local bhStroke = Instance.new("UIStroke", barsHolder)
-    bhStroke.Color = THEME.Border
-    bhStroke.Thickness = 1.5
 
     local barsBtn = Instance.new("ImageButton")
-    barsBtn.Size = UDim2.new(1, -6, 1, -6)
-    barsBtn.Position = UDim2.new(0, 3, 0, 3)
+    barsBtn.Size = UDim2.new(1, 0, 1, 0)
     barsBtn.BackgroundTransparency = 1
     barsBtn.Image = barsAsset
     barsBtn.ScaleType = Enum.ScaleType.Crop
     barsBtn.Parent = barsHolder
-    Instance.new("UICorner", barsBtn).CornerRadius = UDim.new(0, 10)
+    Instance.new("UICorner", barsBtn).CornerRadius = UDim.new(0, 12)
+    local bStroke = Instance.new("UIStroke", barsBtn)
+    bStroke.Color = Color3.fromRGB(230, 234, 242)
+    bStroke.Thickness = 2
 
     makeDraggable(barsBtn, barsHolder, true)
 
-    local speechW = isPhone and 230 or 280
-    local speechH = isPhone and 68 or 74
+    local bubbleW = isPhone and 160 or 230
+    local bubbleH = isPhone and 42 or 54
 
     local speechBox = Instance.new("Frame")
-    speechBox.Size = UDim2.new(0, speechW, 0, speechH)
-    speechBox.Position = UDim2.new(1, -speechW, 0, -(speechH + 8))
-    speechBox.BackgroundColor3 = THEME.Bg
-    speechBox.BackgroundTransparency = 0.05
+    speechBox.Size = UDim2.new(0, bubbleW, 0, bubbleH)
+    speechBox.Position = UDim2.new(0, -(bubbleW + 8), 1, -bubbleH)
+    speechBox.BackgroundColor3 = THEME.BubbleBg
     speechBox.BorderSizePixel = 0
     speechBox.Parent = barsHolder
-    Instance.new("UICorner", speechBox).CornerRadius = UDim.new(0, 8)
+    Instance.new("UICorner", speechBox).CornerRadius = UDim.new(0, 9)
     local spStroke = Instance.new("UIStroke", speechBox)
-    spStroke.Color = THEME.Border
+    spStroke.Color = Color3.fromRGB(190, 196, 206)
     spStroke.Thickness = 1
 
-    local speechTitle = Instance.new("TextLabel")
-    speechTitle.Size = UDim2.new(1, -14, 0, 22)
-    speechTitle.Position = UDim2.new(0, 7, 0, 6)
-    speechTitle.BackgroundTransparency = 1
-    speechTitle.Text = "Барс • By Bosya"
-    speechTitle.TextColor3 = THEME.Text
-    speechTitle.Font = Enum.Font.GothamBold
-    speechTitle.TextSize = isPhone and 13 or 15
-    speechTitle.TextXAlignment = Enum.TextXAlignment.Left
-    speechTitle.TextTruncate = Enum.TextTruncate.AtEnd
-    speechTitle.Parent = speechBox
-
     local speechBody = Instance.new("TextLabel")
-    speechBody.Size = UDim2.new(1, -14, 1, -30)
-    speechBody.Position = UDim2.new(0, 7, 0, 28)
+    speechBody.Size = UDim2.new(1, -12, 1, -6)
+    speechBody.Position = UDim2.new(0, 6, 0, 3)
     speechBody.BackgroundTransparency = 1
-    speechBody.Text = state.barsQuotes[1]
-    speechBody.TextColor3 = THEME.Muted
-    speechBody.Font = Enum.Font.Gotham
-    speechBody.TextSize = isPhone and 11 or 13
+    speechBody.Text = "Барс готов! Нажми на предмет для оценки 0–10."
+    speechBody.TextColor3 = THEME.BubbleText
+    speechBody.Font = Enum.Font.GothamBold
+    speechBody.TextSize = isPhone and 9 or 12
     speechBody.TextWrapped = true
     speechBody.TextXAlignment = Enum.TextXAlignment.Left
-    speechBody.TextYAlignment = Enum.TextYAlignment.Top
+    speechBody.TextYAlignment = Enum.TextYAlignment.Center
     speechBody.Parent = speechBox
+
+    -- Кнопки AUTO OFFER
+    local autoModes = {
+        { text = isPhone and "MEGA" or "MEGA WIN", mode = "MEGA_WIN", col = Color3.fromRGB(46, 175, 105) },
+        { text = isPhone and "WIN" or "WIN OFFER", mode = "WIN", col = Color3.fromRGB(64, 196, 122) },
+        { text = isPhone and "SMALL" or "SMALL WIN", mode = "SMALL_WIN", col = Color3.fromRGB(85, 165, 125) },
+        { text = isPhone and "FAIR" or "FAIR OFFER", mode = "FAIR", col = Color3.fromRGB(95, 110, 130) },
+        { text = isPhone and "LOSE" or "LOSE OFFER", mode = "LOSE", col = Color3.fromRGB(205, 75, 75) }
+    }
+    for i, cfg in ipairs(autoModes) do
+        local ab = Instance.new("TextButton")
+        if isPhone then
+            ab.Size = UDim2.new(0.2, -5, 1, -8)
+            ab.Position = UDim2.new((i - 1) * 0.2, 3, 0, 4)
+        else
+            ab.Size = UDim2.new(1, -14, 0, 28)
+            ab.Position = UDim2.new(0, 7, 0, 26 + (i - 1) * 33)
+        end
+        ab.BackgroundColor3 = cfg.col
+        ab.Text = cfg.text
+        ab.TextColor3 = Color3.new(1, 1, 1)
+        ab.Font = Enum.Font.GothamBold
+        ab.TextSize = isPhone and 10 or 11
+        ab.Parent = autoPanel
+        Instance.new("UICorner", ab).CornerRadius = UDim.new(0, 6)
+
+        ab.MouseButton1Click:Connect(function()
+            state.lastClickTime = os.clock()
+            local msg = runAutoOffer(cfg.mode)
+            typeText(speechBody, msg, 0.018)
+        end)
+    end
 
     local scanOptimized
 
-    local function showBarsItem(itemData, isTrade)
-        local prefix = isTrade and "[Трейд] " or ""
-        speechTitle.Text = prefix .. itemData.name .. " • " .. fmtNum(itemData.value)
-        speechTitle.TextColor3 = THEME.Text
-        local tr = tostring(itemData.trend or "Стабильно")
-        local trLow = tr:lower()
-        if trLow:find("раст") or trLow:find("ris") or trLow:find("over") or trLow:find("hyp") then
-            speechBody.Text = "Растёт / хороший спрос (" .. tr .. ")"
-            speechBody.TextColor3 = THEME.Up
-        elseif trLow:find("пад") or trLow:find("drop") or trLow:find("under") or trLow:find("low") then
-            speechBody.Text = "Падает / слабый спрос (" .. tr .. ")"
-            speechBody.TextColor3 = THEME.Down
-        else
-            speechBody.Text = "Держится стабильно (" .. tr .. ")"
-            speechBody.TextColor3 = THEME.Stable
-        end
+    local function showBarsItem(itemData)
+        state.lastClickTime = os.clock()
+        local score, badgeText, _, _, verdict = evaluateItem(itemData)
+        local msg = itemData.name .. " (" .. fmtNum(itemData.value) .. ") — " .. tostring(score) .. "/10 (" .. badgeText .. "). " .. verdict
+        typeText(speechBody, msg, 0.018)
         speechBox.Visible = true
     end
 
-    local function updateTradeStrip(yourSum, theirSum)
-        local diff = theirSum - yourSum
-        local totalSum = yourSum + theirSum
-        local ratio = 0.5
-        if totalSum > 0 then
-            ratio = math.clamp(theirSum / totalSum, 0.04, 0.96)
-        end
+    local function updateTradeUI(yourSum, theirSum)
+        state.lastYourSum = yourSum
+        state.lastTheirSum = theirSum
 
-        stripGiveLbl.Text = "Даёшь: " .. fmtNum(yourSum)
-        stripTakeLbl.Text = "Получаешь: " .. fmtNum(theirSum)
-        stripBarFill.Size = UDim2.new(ratio, 0, 1, 0)
+        local diff = theirSum - yourSum
+        stripLeftLbl.Text = fmtNum(yourSum)
+        stripRightLbl.Text = fmtNum(theirSum)
+
+        local speechKey = fmtNum(yourSum) .. ":" .. fmtNum(theirSum)
+        local shouldSpeak = (os.clock() - state.lastClickTime > 4) and (state.lastTradeSpeechKey ~= speechKey)
 
         if yourSum == 0 and theirSum == 0 then
-            stripVerdictLbl.Text = "ЖДУ ПРЕДМЕТЫ"
-            stripVerdictLbl.TextColor3 = THEME.Muted
-            stripBarFill.BackgroundColor3 = THEME.Border
+            stripHeader.Text = "FAIR"
+            stripMidLbl.Text = "0"
+            stripInner.BackgroundColor3 = THEME.StripFair
+            if shouldSpeak then
+                state.lastTradeSpeechKey = speechKey
+                typeText(speechBody, "Жду предметы в трейде...", 0.02)
+            end
         elseif diff > 0.05 then
-            stripVerdictLbl.Text = "ВИН (+" .. fmtNum(diff) .. ")"
-            stripVerdictLbl.TextColor3 = THEME.Up
-            stripBarFill.BackgroundColor3 = THEME.Up
+            stripHeader.Text = "WIN"
+            stripMidLbl.Text = "+" .. fmtNum(diff)
+            stripInner.BackgroundColor3 = THEME.StripWin
+            if shouldSpeak then
+                state.lastTradeSpeechKey = speechKey
+                if yourSum == 0 then
+                    typeText(speechBody, "Бесплатный подарок! Бери скорее!", 0.02)
+                else
+                    local pct = math.floor((diff / yourSum) * 100 + 0.5)
+                    if pct >= 15 then
+                        typeText(speechBody, "Бери скорее! Жирный вин (+" .. tostring(pct) .. "%)!", 0.02)
+                    else
+                        typeText(speechBody, "Хороший плюс (+" .. tostring(pct) .. "%), можно брать!", 0.02)
+                    end
+                end
+            end
         elseif diff < -0.05 then
-            stripVerdictLbl.Text = "ЛУЗ (-" .. fmtNum(math.abs(diff)) .. ")"
-            stripVerdictLbl.TextColor3 = THEME.Down
-            stripBarFill.BackgroundColor3 = THEME.Down
+            stripHeader.Text = "LOSE"
+            stripMidLbl.Text = "-" .. fmtNum(math.abs(diff))
+            stripInner.BackgroundColor3 = THEME.StripLose
+            if shouldSpeak then
+                state.lastTradeSpeechKey = speechKey
+                local pct = yourSum > 0 and math.floor((math.abs(diff) / yourSum) * 100 + 0.5) or 100
+                if pct >= 15 then
+                    typeText(speechBody, "Не соглашайся! Сильный минус (-" .. tostring(pct) .. "%).", 0.02)
+                else
+                    typeText(speechBody, "Небольшой луз (-" .. tostring(pct) .. "%), проси докинуть.", 0.02)
+                end
+            end
         else
-            stripVerdictLbl.Text = "РОВНО (0)"
-            stripVerdictLbl.TextColor3 = THEME.Stable
-            stripBarFill.BackgroundColor3 = THEME.Stable
+            stripHeader.Text = "FAIR"
+            stripMidLbl.Text = "0"
+            stripInner.BackgroundColor3 = THEME.StripFair
+            if shouldSpeak then
+                state.lastTradeSpeechKey = speechKey
+                typeText(speechBody, "Ровный обмен (0%). Кликни по оружию для оценки 0–10!", 0.02)
+            end
         end
     end
 
@@ -901,44 +1215,33 @@ startOverlay = function()
         topPill.Text = "Загрузка..."
 
         task.spawn(function()
-            local ok, total, qty, topItems = pcall(calculatePlayerInventory, plrName)
+            local ok, total, _, topItems = pcall(calculatePlayerInventory, plrName)
             if not ok or total == nil then
                 state.selectedTotalValue = 0
                 updatePillText()
-                speechTitle.Text = plrName
-                speechTitle.TextColor3 = THEME.Text
-                speechBody.Text = "Не удалось получить инвентарь игрока."
-                speechBody.TextColor3 = THEME.Down
+                if not state.inTradeNow then
+                    typeText(speechBody, plrName .. ": не удалось открыть инвентарь.", 0.018)
+                end
                 return
             end
 
             state.selectedTotalValue = total
-            state.selectedItemsCount = qty
             updatePillText()
 
-            speechTitle.Text = plrName .. " • " .. fmtNum(total) .. " (" .. tostring(qty) .. " шт.)"
-            speechTitle.TextColor3 = THEME.Text
-            if #topItems > 0 then
-                local parts = {}
-                for i = 1, math.min(3, #topItems) do
-                    local it = topItems[i]
-                    local qStr = it.qty > 1 and (" x" .. it.qty) or ""
-                    table.insert(parts, it.name .. qStr .. " (" .. fmtNum(it.sum) .. ")")
+            if not state.inTradeNow then
+                if #topItems > 0 then
+                    local it = topItems[1]
+                    typeText(speechBody, plrName .. ": " .. fmtNum(total) .. " | Топ: " .. it.name .. " (" .. fmtNum(it.sum) .. ")", 0.018)
+                else
+                    typeText(speechBody, plrName .. ": оценённых вещей нет.", 0.018)
                 end
-                speechBody.Text = "Топ: " .. table.concat(parts, ", ")
-                speechBody.TextColor3 = THEME.Text
-            else
-                speechBody.Text = "Оценённых предметов не найдено."
-                speechBody.TextColor3 = THEME.Muted
             end
         end)
     end
 
     local function rebuildPlayerList()
         for _, child in ipairs(dropdown:GetChildren()) do
-            if child:IsA("TextButton") then
-                child:Destroy()
-            end
+            if child:IsA("TextButton") then child:Destroy() end
         end
 
         local list = Players:GetPlayers()
@@ -950,17 +1253,18 @@ startOverlay = function()
 
         for idx, plr in ipairs(list) do
             local row = Instance.new("TextButton")
-            row.Size = UDim2.new(1, 0, 0, 30)
+            row.Size = UDim2.new(1, 0, 0, 28)
             row.LayoutOrder = idx
             row.BackgroundColor3 = (plr.Name == state.selectedPlayerName) and THEME.BgHover or THEME.BgSoft
-            row.Text = (plr == LocalPlayer) and (plr.Name .. " (Ты)") or plr.Name
+            local cachedVal = state.playerValueCache[plr.Name]
+            local valSuffix = cachedVal and (" • " .. fmtNum(cachedVal)) or ""
+            row.Text = ((plr == LocalPlayer) and (plr.Name .. " (Ты)") or plr.Name) .. valSuffix
             row.TextColor3 = THEME.Text
             row.Font = Enum.Font.GothamBold
             row.TextSize = 13
             row.TextXAlignment = Enum.TextXAlignment.Left
             row.Parent = dropdown
             Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
-
             local pad = Instance.new("UIPadding", row)
             pad.PaddingLeft = UDim.new(0, 8)
 
@@ -968,27 +1272,22 @@ startOverlay = function()
                 selectPlayerAndScan(plr.Name)
             end)
         end
-
-        dropdown.CanvasSize = UDim2.new(0, 0, 0, #list * 34 + 12)
+        dropdown.CanvasSize = UDim2.new(0, 0, 0, #list * 32 + 12)
     end
 
     playerBtn.MouseButton1Click:Connect(function()
         dropdown.Visible = not dropdown.Visible
-        if dropdown.Visible then
-            rebuildPlayerList()
-        end
+        if dropdown.Visible then rebuildPlayerList() end
     end)
 
     barsBtn.MouseButton1Click:Connect(function()
+        state.lastClickTime = 0
+        state.lastTradeSpeechKey = ""
         if state.inTradeNow and scanOptimized then
             pcall(scanOptimized)
+        else
+            typeText(speechBody, "Нажми на любое оружие — дам оценку 0–10 и скажу, брать или нет!", 0.018)
         end
-        state.quoteIdx = (state.quoteIdx % #state.barsQuotes) + 1
-        speechTitle.Text = "Барс • By Bosya"
-        speechTitle.TextColor3 = THEME.Text
-        speechBody.Text = state.barsQuotes[state.quoteIdx]
-        speechBody.TextColor3 = THEME.Muted
-        speechBox.Visible = true
     end)
 
     local clickConn
@@ -1010,7 +1309,7 @@ startOverlay = function()
                     if not cur or cur:IsA("ScreenGui") then break end
                     local mapped = state.cardToItem[cur]
                     if mapped and isTrulyVisible(cur) then
-                        showBarsItem(mapped.data, mapped.inTrade)
+                        showBarsItem(mapped.data)
                         return
                     end
                     cur = cur.Parent
@@ -1019,63 +1318,164 @@ startOverlay = function()
         end
     end)
 
-    local function attachPriceTag(card, itemData, inTrade)
+    local function attachCardOverlay(card, itemData, inTrade)
         state.cardToItem[card] = { data = itemData, inTrade = inTrade }
 
-        local tag = card:FindFirstChild("BosyaPriceTag")
-        if not tag then
-            tag = Instance.new("TextLabel")
-            tag.Name = "BosyaPriceTag"
-            tag.AnchorPoint = Vector2.new(1, 0)
-            tag.AutomaticSize = Enum.AutomaticSize.X
-            tag.Size = UDim2.new(0, 24, 0, inTrade and 22 or 20)
-            tag.Position = UDim2.new(1, -3, 0, 3)
-            tag.BackgroundColor3 = THEME.Bg
-            tag.BackgroundTransparency = 0.1
-            tag.BorderSizePixel = 0
-            tag.Font = Enum.Font.GothamBold
-            tag.TextColor3 = THEME.Text
-            tag.TextSize = inTrade and tradeFontSize or invFontSize
-            tag.ZIndex = card.ZIndex + 15
-            tag.Visible = state.valuesEnabled
-            tag.Parent = card
-            Instance.new("UICorner", tag).CornerRadius = UDim.new(0, 5)
-            local pad = Instance.new("UIPadding", tag)
-            pad.PaddingLeft = UDim.new(0, 5)
-            pad.PaddingRight = UDim.new(0, 5)
-            table.insert(state.allTags, tag)
+        local holder = card:FindFirstChild("BosyaCardOverlay")
+        if not holder then
+            holder = Instance.new("Frame")
+            holder.Name = "BosyaCardOverlay"
+            holder.Size = UDim2.new(1, 0, 1, 0)
+            holder.BackgroundTransparency = 1
+            holder.ZIndex = card.ZIndex + 15
+            holder.Visible = state.valuesEnabled
+            holder.Parent = card
+
+            local lowStroke = Instance.new("UIStroke")
+            lowStroke.Name = "LowStroke"
+            lowStroke.Color = THEME.BadgeLow
+            lowStroke.Thickness = 2
+            lowStroke.Enabled = false
+            lowStroke.Parent = holder
+
+            local valLbl = Instance.new("TextLabel")
+            valLbl.Name = "ValLbl"
+            valLbl.Size = UDim2.new(0.75, 0, 0, 16)
+            valLbl.Position = UDim2.new(0, 4, 0, 2)
+            valLbl.BackgroundTransparency = 1
+            valLbl.Font = Enum.Font.GothamBlack
+            valLbl.TextColor3 = Color3.new(1, 1, 1)
+            valLbl.TextSize = inTrade and tradeFontSize or invFontSize
+            valLbl.TextXAlignment = Enum.TextXAlignment.Left
+            valLbl.TextStrokeTransparency = 0.25
+            valLbl.TextStrokeColor3 = Color3.fromRGB(10, 12, 16)
+            valLbl.ZIndex = holder.ZIndex + 1
+            valLbl.Parent = holder
+
+            local trendPill = Instance.new("Frame")
+            trendPill.Name = "TrendPill"
+            trendPill.AnchorPoint = Vector2.new(0.5, 1)
+            trendPill.Size = UDim2.new(1, -6, 0, 12)
+            trendPill.Position = UDim2.new(0.5, 0, 1, -31)
+            trendPill.BackgroundColor3 = Color3.fromRGB(24, 28, 36)
+            trendPill.BackgroundTransparency = 0.22
+            trendPill.BorderSizePixel = 0
+            trendPill.ZIndex = holder.ZIndex + 1
+            trendPill.Parent = holder
+            Instance.new("UICorner", trendPill).CornerRadius = UDim.new(0, 4)
+
+            local dot = Instance.new("Frame")
+            dot.Name = "Dot"
+            dot.Size = UDim2.new(0, 5, 0, 5)
+            dot.Position = UDim2.new(0, 4, 0.5, -2)
+            dot.BorderSizePixel = 0
+            dot.ZIndex = trendPill.ZIndex + 1
+            dot.Parent = trendPill
+            Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+            local tLbl = Instance.new("TextLabel")
+            tLbl.Name = "TLbl"
+            tLbl.Size = UDim2.new(1, -12, 1, 0)
+            tLbl.Position = UDim2.new(0, 10, 0, 0)
+            tLbl.BackgroundTransparency = 1
+            tLbl.Font = Enum.Font.GothamBold
+            tLbl.TextColor3 = Color3.fromRGB(235, 240, 248)
+            tLbl.TextSize = isPhone and 7 or 8
+            tLbl.TextXAlignment = Enum.TextXAlignment.Center
+            tLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            tLbl.ZIndex = trendPill.ZIndex + 1
+            tLbl.Parent = trendPill
+
+            local demandBadge = Instance.new("TextLabel")
+            demandBadge.Name = "DemandBadge"
+            demandBadge.AnchorPoint = Vector2.new(0.5, 1)
+            demandBadge.Size = UDim2.new(1, -6, 0, 12)
+            demandBadge.Position = UDim2.new(0.5, 0, 1, -17)
+            demandBadge.BackgroundColor3 = THEME.BadgeNorm
+            demandBadge.BorderSizePixel = 0
+            demandBadge.Font = Enum.Font.GothamBlack
+            demandBadge.TextColor3 = Color3.new(1, 1, 1)
+            demandBadge.TextSize = isPhone and 7 or 9
+            demandBadge.ZIndex = holder.ZIndex + 2
+            demandBadge.Parent = holder
+            Instance.new("UICorner", demandBadge).CornerRadius = UDim.new(0, 4)
+
+            table.insert(state.allTags, holder)
         end
-        tag.Text = fmtNum(itemData.value)
-        tag.Visible = state.valuesEnabled
+
+        local trendText, dotColor = getTrendMeta(itemData.trend)
+        local score, badgeText, badgeColor, isLow = evaluateItem(itemData)
+
+        holder.ValLbl.Text = fmtNum(itemData.value)
+        holder.TrendPill.Dot.BackgroundColor3 = dotColor
+        holder.TrendPill.TLbl.Text = trendText
+        holder.DemandBadge.Text = badgeText .. " • " .. tostring(score) .. "/10"
+        holder.DemandBadge.BackgroundColor3 = badgeColor
+        holder.LowStroke.Enabled = isLow
+        holder.Visible = state.valuesEnabled
     end
 
     local function clearCardTag(card)
-        local oldTag = card:FindFirstChild("BosyaPriceTag")
+        local oldTag = card:FindFirstChild("BosyaCardOverlay")
         if oldTag then oldTag.Visible = false end
         state.cardToItem[card] = nil
     end
 
+    -- Адаптивное расположение в трейде (с защитой от вылета за края экрана на телефонах)
     local function updateTradeLayout(tradeFrame)
+        local vp = getViewport()
         if tradeFrame then
             state.inTradeNow = true
             local tPos = tradeFrame.AbsolutePosition
             local tSize = tradeFrame.AbsoluteSize
 
-            local stripX = math.max(10, tPos.X + (tSize.X / 2) - (stripW / 2))
-            local stripY = math.max(58, tPos.Y - stripH - 10)
-            tradeStrip.Position = UDim2.new(0, stripX, 0, stripY)
-            tradeStrip.Visible = true
+            if isPhone then
+                -- Прячем верхнюю панель на время трейда, чтобы WIN/LOSE всегда было на виду сверху
+                topHolder.Visible = false
 
-            local barsX = math.max(8, stripX - barsSize - 10)
-            local barsY = math.max(58, stripY + stripH - barsSize)
-            barsHolder.Position = UDim2.new(0, barsX, 0, barsY)
-            speechBox.Position = UDim2.new(0, 0, 0, -(speechH + 8))
+                local stripX = math.clamp(vp.X - stripW - 8, 8, math.max(8, vp.X - stripW - 8))
+                tradeStrip.Position = UDim2.new(0, stripX, 0, 4)
+                tradeStrip.Visible = true
+
+                -- Барс и облачко слева от полоски, внутри экрана
+                local barsX = math.max(6, stripX - barsSize - 6)
+                barsHolder.Position = UDim2.new(0, barsX, 0, 4)
+                if barsX >= bubbleW + 8 then
+                    speechBox.Position = UDim2.new(0, -(bubbleW + 6), 0, 2)
+                else
+                    speechBox.Position = UDim2.new(0, 0, 1, 4)
+                end
+
+                -- AUTO OFFER — компактная нижняя полоска по центру экрана
+                local autoW = math.min(vp.X - 16, 340)
+                autoPanel.Size = UDim2.new(0, autoW, 0, 34)
+                autoPanel.Position = UDim2.new(0.5, -math.floor(autoW / 2), 1, -38)
+                autoPanel.Visible = true
+            else
+                local stripX = math.clamp(tPos.X + tSize.X - stripW, 10, math.max(10, vp.X - stripW - 10))
+                local stripY = math.max(54, tPos.Y - stripH - 6)
+                tradeStrip.Position = UDim2.new(0, stripX, 0, stripY)
+                tradeStrip.Visible = true
+
+                local barsX = math.max(8, stripX - barsSize - 10)
+                local barsY = math.max(48, tPos.Y - barsSize + 4)
+                barsHolder.Position = UDim2.new(0, barsX, 0, barsY)
+                speechBox.Position = UDim2.new(0, -(bubbleW + 8), 1, -bubbleH)
+
+                local autoX = math.min(tPos.X + tSize.X + 8, vp.X - 144)
+                local autoY = math.clamp(tPos.Y, 54, math.max(54, vp.Y - 206))
+                autoPanel.Position = UDim2.new(0, autoX, 0, autoY)
+                autoPanel.Visible = true
+            end
         else
             if state.inTradeNow then
                 state.inTradeNow = false
+                state.lastTradeSpeechKey = ""
+                topHolder.Visible = true
                 tradeStrip.Visible = false
+                autoPanel.Visible = false
                 barsHolder.Position = state.savedBarsPos or defaultBarsPos
-                speechBox.Position = UDim2.new(1, -speechW, 0, -(speechH + 8))
+                speechBox.Position = UDim2.new(0, -(bubbleW + 8), 1, -bubbleH)
             end
         end
     end
@@ -1106,7 +1506,7 @@ startOverlay = function()
         end
 
         if itemData then
-            attachPriceTag(card, itemData, inTrade)
+            attachCardOverlay(card, itemData, inTrade)
             state.cardToItem[card].rawText = lbl.Text
             return itemData
         else
@@ -1119,13 +1519,15 @@ startOverlay = function()
         local targets, activeTradeFrame = getTargetContainers()
         updateTradeLayout(activeTradeFrame)
 
-        if #targets == 0 then
-            return
-        end
+        if #targets == 0 then return end
 
         if activeTradeFrame then
-            local function sumOfferFolder(folderName)
-                local folder = activeTradeFrame:FindFirstChild(folderName, true)
+            local function sumOfferFolder(namesList)
+                local folder = nil
+                for _, fname in ipairs(namesList) do
+                    folder = activeTradeFrame:FindFirstChild(fname, true)
+                    if folder then break end
+                end
                 if not folder then return 0 end
                 local s = 0
                 local seen = {}
@@ -1151,9 +1553,9 @@ startOverlay = function()
                 return s
             end
 
-            local yourSum = sumOfferFolder("YourOffer")
-            local theirSum = sumOfferFolder("TheirOffer")
-            updateTradeStrip(yourSum, theirSum)
+            local yourSum = sumOfferFolder({ "YourOffer", "Offer1" })
+            local theirSum = sumOfferFolder({ "TheirOffer", "Offer2" })
+            updateTradeUI(yourSum, theirSum)
         end
 
         for _, t in ipairs(targets) do
@@ -1175,7 +1577,15 @@ startOverlay = function()
         end
     end
 
-    selectPlayerAndScan(LocalPlayer.Name)
+    task.spawn(function()
+        selectPlayerAndScan(LocalPlayer.Name)
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and gui.Parent then
+                pcall(calculatePlayerInventory, plr.Name)
+                task.wait(0.6)
+            end
+        end
+    end)
 
     task.spawn(function()
         while gui.Parent do
